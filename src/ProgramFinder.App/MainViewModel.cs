@@ -50,12 +50,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private List<ProgramRecord> _added = [];
     private List<ProgramRecord> _missing = [];
     private List<ProgramRecord> _changed = [];
-    private DateTimeOffset? _startedAt;
+    private readonly ScanClock _clock = new();
+    private readonly ScanProgressBoard _board = new();
+    private ScanProgress? _lastProgress;
     private DateTimeOffset? _scanOrigin;
-    private DateTimeOffset? _pauseBegan;
-    private TimeSpan _pausedFor;
-    private TimeSpan _carriedElapsed;
-    private bool _clockRunning;
+    private string _currentFolderLine = "";
+    private string _remainingLabel = "";
+    private string _unreadableLine = "";
     private bool _askToLoadLastScan = true;
     private bool _unfinishedSavedScan;
     private bool _liveCensusKnown;
@@ -161,6 +162,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string ActivityLine { get => _activityLine; private set => Set(ref _activityLine, value); }
     public string TotalsLine { get => _totalsLine; private set => Set(ref _totalsLine, value); }
     public string ScanLine { get => _scanLine; private set => Set(ref _scanLine, value); }
+    public string CurrentFolderLine { get => _currentFolderLine; private set => Set(ref _currentFolderLine, value); }
+    public string RemainingLabel { get => _remainingLabel; private set => Set(ref _remainingLabel, value); }
+    public string UnreadableLine { get => _unreadableLine; private set => Set(ref _unreadableLine, value); }
     public string ElapsedLabel { get => _elapsedLabel; private set => Set(ref _elapsedLabel, value); }
     public string ScanDateLabel { get => _scanDateLabel; private set => Set(ref _scanDateLabel, value); }
     public string StatusNote { get => _statusNote; private set => Set(ref _statusNote, value); }
@@ -279,11 +283,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Selected = null;
         ClearDiff();
         _scanOrigin = DateTimeOffset.Now;
-        _startedAt = _scanOrigin;
-        _pauseBegan = null;
-        _pausedFor = TimeSpan.Zero;
-        _carriedElapsed = TimeSpan.Zero;
-        _clockRunning = true;
+        _clock.Start(_scanOrigin.Value);
+        _board.Reset();
+        _lastProgress = null;
         _liveCensusKnown = false;
         _liveTopLevelFolderCount = 0;
         _liveSubfolderCount = 0;
@@ -304,8 +306,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ActivityLine = "Listing the folders directly inside the scan folder…";
         TotalsLine = "";
         ScanLine = "";
+        CurrentFolderLine = "";
+        RemainingLabel = ScanProgressBoard.EstimatingText;
+        UnreadableLine = ScanProgressBoard.UnreadableLine(0, running: true);
         ProgressMessage = ActivityLine;
-        ScanDateLabel = "Scan date " + _startedAt.Value.ToLocalTime().ToString("dd/MM/yy");
+        ScanDateLabel = "Scan date " + _scanOrigin.Value.ToLocalTime().ToString("dd/MM/yy");
         ElapsedLabel = "Elapsed 00:00:00";
         ShowEmptyState = false;
         if (BannerKind == "error")
@@ -315,11 +320,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void ApplyProgress(ScanProgress progress)
     {
+        // Updates are posted to this thread, so one can arrive after the scan has ended.
+        if (!IsScanning)
+            return;
+        _lastProgress = progress;
         ProgressMessage = progress.Message;
         FolderCountLine = progress.FolderCountLine;
         ActivityLine = progress.ActivityLine;
         TotalsLine = progress.TotalsLine;
-        ScanLine = progress.ScanLine;
+        ShowBoard();
         if (progress.Fraction >= 0)
         {
             ProgressIndeterminate = false;
@@ -339,53 +348,46 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _livePackageCount = progress.PackageCount;
     }
 
-    public TimeSpan ActiveElapsed
-    {
-        get
-        {
-            if (_clockRunning && _startedAt != null)
-            {
-                var end = _pauseBegan ?? DateTimeOffset.Now;
-                var elapsed = _carriedElapsed + (end - _startedAt.Value - _pausedFor);
-                return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
-            }
+    public TimeSpan ActiveElapsed => _clock.Active(DateTimeOffset.Now);
 
-            return _carriedElapsed < TimeSpan.Zero ? TimeSpan.Zero : _carriedElapsed;
-        }
-    }
-
-    public TimeSpan PausedElapsed
-    {
-        get
-        {
-            var paused = _pausedFor;
-            if (_pauseBegan != null)
-                paused += DateTimeOffset.Now - _pauseBegan.Value;
-            return paused < TimeSpan.Zero ? TimeSpan.Zero : paused;
-        }
-    }
+    public TimeSpan PausedElapsed => _clock.Paused(DateTimeOffset.Now);
 
     public void TickClock()
     {
-        if (!_clockRunning)
+        if (!_clock.IsRunning)
             return;
         ElapsedLabel = "Elapsed " + FormatElapsed(ActiveElapsed);
+        // Between updates from the scanner the estimate still has to follow the clock.
+        ShowBoard();
     }
 
     public void SetPaused(bool paused)
     {
         if (paused)
         {
-            _pauseBegan ??= DateTimeOffset.Now;
+            _clock.Pause(DateTimeOffset.Now);
         }
-        else if (_pauseBegan != null)
+        else if (_clock.IsPaused)
         {
-            _pausedFor += DateTimeOffset.Now - _pauseBegan.Value;
-            _pauseBegan = null;
+            _clock.Resume(DateTimeOffset.Now);
             TickClock();
         }
 
         IsPaused = paused;
+    }
+
+    private void ShowBoard()
+    {
+        if (!IsScanning || _lastProgress == null)
+            return;
+        var lines = _board.Update(_lastProgress, ActiveElapsed, _clock.IsPaused);
+        // While the scan folder is still being listed there is no count yet. Keep what is showing.
+        if (lines.Folders.Length > 0)
+            ScanLine = lines.Folders;
+        if (lines.CurrentFolder.Length > 0)
+            CurrentFolderLine = lines.CurrentFolder;
+        RemainingLabel = lines.Remaining;
+        UnreadableLine = lines.Unreadable;
     }
 
     public void Complete(ScanResult result)
@@ -411,13 +413,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
             TotalsLine = ScanStatus.Totals(result.SubfolderCount, result.MsiCount, result.ExeCount, result.MspCount, result.PackageCount, complete: true);
         }
 
-        ScanLine = result.Cancelled ? "Scan cancelled." : "Scan finished.";
+        var ended = result.Cancelled ? "Scan cancelled." : "Scan finished.";
+        var finished = result.CensusKnown
+            ? ScanProgressBoard.FinishedLine(result.TopLevelFoldersFinished, result.TopLevelFolderCount)
+            : "";
+        ScanLine = finished.Length == 0 ? ended : $"{ended} {finished}.";
+        CurrentFolderLine = "";
+        RemainingLabel = "";
+        UnreadableLine = ScanProgressBoard.UnreadableLine(result.DiscoveryErrors.Count, running: false);
         ActivityLine = result.Cancelled
             ? $"{Records.Count:N0} files were read."
             : Records.Count == 0
                 ? "No executables or installer packages were found."
                 : $"{Records.Count:N0} files read.";
-        ProgressMessage = ScanLine + " " + ActivityLine;
+        ProgressMessage = ended + " " + ActivityLine;
         ApplySort();
         UpdateSummary();
     }
@@ -429,6 +438,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         IsScanning = false;
         ShowProgress = false;
         ScanLine = "Scan stopped.";
+        CurrentFolderLine = "";
+        RemainingLabel = "";
+        UnreadableLine = ScanProgressBoard.UnreadableLine(_lastProgress?.UnreadableCount ?? 0, running: false);
         ProgressMessage = "Scan stopped.";
         ShowBanner("error", message);
         UpdateSummary();
@@ -580,17 +592,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _result = ResultFromCheckpoint(snapshot);
         ApplyCheckpointOptions(state);
         ClearDiff();
-        _clockRunning = false;
-        _startedAt = null;
-        _pauseBegan = null;
-        _pausedFor = TimeSpan.Zero;
-        _carriedElapsed = TimeSpan.FromTicks(state.ActiveElapsedTicks);
+        _clock.Load(TimeSpan.FromTicks(state.ActiveElapsedTicks));
+        _lastProgress = null;
         IsPaused = false;
         IsScanning = false;
         ShowProgress = false;
         ShowStatus = true;
         StatusNote = "";
-        ScanLine = "Loaded scan";
+        var savedFinished = state.Complete || !state.CensusKnown
+            ? ""
+            : ScanProgressBoard.FinishedLine(ScanProgressBoard.FinishedInSavedScan(state), state.TopLevelFolderCount);
+        ScanLine = savedFinished.Length == 0 ? "Loaded scan" : $"Loaded an unfinished scan. {savedFinished}.";
+        CurrentFolderLine = "";
+        RemainingLabel = "";
+        UnreadableLine = "";
         ActivityLine = state.Complete
             ? $"{Records.Count:N0} programs loaded. Use the filter to search this list."
             : $"{Records.Count:N0} files loaded from an unfinished scan. Resume it from the File menu to continue.";
@@ -599,7 +614,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ScanDateLabel = state.StartedAt == default
             ? ""
             : "Scan date " + state.StartedAt.ToLocalTime().ToString("dd/MM/yy");
-        ElapsedLabel = "Elapsed " + FormatElapsed(_carriedElapsed);
+        ElapsedLabel = "Elapsed " + FormatElapsed(ActiveElapsed);
         if (state.CensusKnown)
         {
             FolderCountLine = state.TopLevelFolderCount == 0 && Records.Count > 0
@@ -623,11 +638,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         LoadSavedScan(snapshot);
         var state = snapshot.State;
         _scanOrigin = state.StartedAt == default ? DateTimeOffset.Now : state.StartedAt;
-        _carriedElapsed = TimeSpan.FromTicks(state.ActiveElapsedTicks);
-        _startedAt = DateTimeOffset.Now;
-        _pauseBegan = null;
-        _pausedFor = TimeSpan.Zero;
-        _clockRunning = true;
+        _clock.Start(DateTimeOffset.Now, TimeSpan.FromTicks(state.ActiveElapsedTicks));
+        _board.Reset();
+        _lastProgress = null;
         IsPaused = false;
         _liveCensusKnown = state.CensusKnown;
         _liveTopLevelFolderCount = state.TopLevelFolderCount;
@@ -644,11 +657,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ProgressValue = 0;
         ShowEmptyState = false;
         StatusNote = "Resumed scan";
-        ScanLine = "Resumed scan";
+        // Shown until the scanner has checked the scan folder and reports its own count.
+        var alreadyFinished = state.CensusKnown
+            ? ScanProgressBoard.FinishedLine(ScanProgressBoard.FinishedInSavedScan(state), state.TopLevelFolderCount)
+            : "";
+        ScanLine = alreadyFinished.Length == 0 ? "Resumed scan" : alreadyFinished + " in the saved scan";
+        CurrentFolderLine = "";
+        RemainingLabel = ScanProgressBoard.EstimatingText;
+        UnreadableLine = ScanProgressBoard.UnreadableLine(state.DiscoveryErrors.Count, running: true);
         ActivityLine = $"{Records.Count:N0} files already saved. Continuing the scan.";
         ProgressMessage = ActivityLine;
         ScanDateLabel = "Scan date " + _scanOrigin.Value.ToLocalTime().ToString("dd/MM/yy");
-        ElapsedLabel = "Elapsed " + FormatElapsed(_carriedElapsed);
+        ElapsedLabel = "Elapsed " + FormatElapsed(ActiveElapsed);
         if (BannerKind == "error")
             ShowBanner(null, null);
         UpdateSummary();
@@ -677,7 +697,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void ShowRememberedScan(ScanExport export)
     {
         ShowStatus = true;
-        _clockRunning = false;
+        // The working time of the last scan stays in the clock: closing the window saves it again.
+        _clock.Stop(DateTimeOffset.Now);
+        _lastProgress = null;
+        CurrentFolderLine = "";
+        RemainingLabel = "";
+        UnreadableLine = "";
         if (export.StartedAt != default)
         {
             ScanDateLabel = "Scan date " + export.StartedAt.ToLocalTime().ToString("dd/MM/yy");
@@ -717,23 +742,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void StopClock()
     {
-        if (_clockRunning && _startedAt != null)
-        {
-            if (_pauseBegan != null)
-            {
-                _pausedFor += DateTimeOffset.Now - _pauseBegan.Value;
-                _pauseBegan = null;
-            }
-
-            var session = DateTimeOffset.Now - _startedAt.Value - _pausedFor;
-            if (session < TimeSpan.Zero)
-                session = TimeSpan.Zero;
-            _carriedElapsed += session;
-            _startedAt = null;
-        }
-
-        _clockRunning = false;
-        ElapsedLabel = "Elapsed " + FormatElapsed(_carriedElapsed < TimeSpan.Zero ? TimeSpan.Zero : _carriedElapsed);
+        var now = DateTimeOffset.Now;
+        _clock.Stop(now);
+        ElapsedLabel = "Elapsed " + FormatElapsed(_clock.Active(now));
     }
 
     private void CaptureLiveRequest()

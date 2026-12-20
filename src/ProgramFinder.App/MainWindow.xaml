@@ -86,13 +86,22 @@
                            Visibility="{Binding FolderCountLine, Converter={StaticResource TextVis}}"/>
                 <TextBlock Text="{Binding ScanLine}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,2,0,0"
                            Visibility="{Binding ScanLine, Converter={StaticResource TextVis}}"/>
-                <TextBlock Text="{Binding ActivityLine}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0"
+                <!-- One line each, cut with an ellipsis, so a long path or a growing count never changes the height. -->
+                <TextBlock Text="{Binding CurrentFolderLine}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
+                           ToolTip="{Binding CurrentFolderLine}"
+                           Visibility="{Binding CurrentFolderLine, Converter={StaticResource TextVis}}"/>
+                <TextBlock Text="{Binding ActivityLine}" Foreground="{StaticResource Muted}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
+                           ToolTip="{Binding ActivityLine}"
                            Visibility="{Binding ActivityLine, Converter={StaticResource TextVis}}"/>
                 <TextBlock Text="{Binding TotalsLine}" TextWrapping="Wrap" Margin="0,2,0,0"
                            Visibility="{Binding TotalsLine, Converter={StaticResource TextVis}}"/>
+                <TextBlock Text="{Binding UnreadableLine}" Foreground="{StaticResource Muted}" Margin="0,2,0,0"
+                           Visibility="{Binding UnreadableLine, Converter={StaticResource TextVis}}"/>
                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                     <TextBlock Text="{Binding ElapsedLabel}" Foreground="{StaticResource Muted}"/>
                     <TextBlock Text="{Binding ScanDateLabel}" Foreground="{StaticResource Muted}" Margin="16,0,0,0"/>
+                    <TextBlock Text="{Binding RemainingLabel}" Foreground="{StaticResource Muted}" Margin="16,0,0,0"
+                               Visibility="{Binding RemainingLabel, Converter={StaticResource TextVis}}"/>
                     <TextBlock Text="Paused" FontWeight="SemiBold" Margin="16,0,0,0"
                                Visibility="{Binding IsPaused, Converter={StaticResource BoolVis}}"/>
                 </StackPanel>

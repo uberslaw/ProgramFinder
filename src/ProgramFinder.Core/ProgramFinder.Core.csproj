@@ -9,4 +9,8 @@
     <RootNamespace>ProgramFinder.Core</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Help\HelpContent.md" LogicalName="ProgramFinder.Core.Help.HelpContent.md" />
+  </ItemGroup>
+
 </Project>

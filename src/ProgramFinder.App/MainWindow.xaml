@@ -238,11 +238,24 @@
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
                             <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="130"/>
-                            <DataGridTextColumn Header="Notes" Binding="{Binding VersionNotes}" Width="200">
+                            <DataGridTextColumn Header="Notes" Binding="{Binding VersionNotes}" Width="260">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock">
+                                        <Style.Resources>
+                                            <Style TargetType="ToolTip">
+                                                <Setter Property="MaxWidth" Value="520"/>
+                                                <Setter Property="ContentTemplate">
+                                                    <Setter.Value>
+                                                        <DataTemplate>
+                                                            <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                                        </DataTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </Style.Resources>
                                         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                                        <Setter Property="ToolTip" Value="{Binding VersionNotes}"/>
+                                        <Setter Property="ToolTip" Value="{Binding ReasonsDisplay}"/>
+                                        <Setter Property="ToolTipService.ShowDuration" Value="30000"/>
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
@@ -270,6 +283,19 @@
                                     <TextBlock Text="{Binding SelectedTitle}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding SelectedVersion}" FontSize="26" FontWeight="SemiBold" Margin="0,6,0,0"/>
                                     <TextBlock Text="{Binding SelectedMeta}" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,12"/>
+                                    <Border Background="#FFF6E4" CornerRadius="4" Padding="10,8" Margin="0,0,0,12"
+                                            Visibility="{Binding HasSelectedAttention, Converter={StaticResource BoolVis}}">
+                                        <StackPanel>
+                                            <TextBlock Text="Needs a closer look" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                                            <ItemsControl ItemsSource="{Binding SelectedAttention}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
                                     <ItemsControl ItemsSource="{Binding SelectedFacts}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -292,6 +318,18 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <StackPanel Visibility="{Binding HasSelectedDifferences, Converter={StaticResource BoolVis}}">
+                                        <TextBlock Text="Differences between sources" FontWeight="SemiBold" Margin="0,14,0,0"/>
+                                        <TextBlock Text="For information. These do not put the version in doubt."
+                                                   Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                        <ItemsControl ItemsSource="{Binding SelectedDifferences}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
                                     <TextBlock Text="AI brief" FontWeight="SemiBold" Margin="0,14,0,4"/>
                                     <TextBox Style="{StaticResource BriefBox}" Text="{Binding SelectedBrief, Mode=OneWay}"/>
                                 </StackPanel>

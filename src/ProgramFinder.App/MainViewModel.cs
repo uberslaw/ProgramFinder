@@ -77,6 +77,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Records = [];
         SelectedFacts = [];
         SelectedEvidence = [];
+        SelectedAttention = [];
+        SelectedDifferences = [];
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -84,6 +86,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<ProgramRecord> Records { get; }
     public ObservableCollection<FactRow> SelectedFacts { get; }
     public ObservableCollection<string> SelectedEvidence { get; }
+    public ObservableCollection<string> SelectedAttention { get; }
+    public ObservableCollection<string> SelectedDifferences { get; }
+    public bool HasSelectedAttention => SelectedAttention.Count > 0;
+    public bool HasSelectedDifferences => SelectedDifferences.Count > 0;
 
     public string RootPath
     {
@@ -819,7 +825,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
             || Has(record.ProductName, query)
             || Has(record.Signer, query)
             || Has(record.VersionNotes, query)
+            || HasReasonCode(record.AttentionReasons, query)
+            || HasReasonCode(record.VersionDifferences, query)
             || Has(record.ChangeLabel, query);
+    }
+
+    private static bool HasReasonCode(List<VersionReason> reasons, string query)
+    {
+        foreach (var reason in reasons)
+        {
+            if (Has(reason.Code, query))
+                return true;
+        }
+        return false;
     }
 
     private static bool Has(string? value, string query) =>
@@ -829,18 +847,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         SelectedFacts.Clear();
         SelectedEvidence.Clear();
+        SelectedAttention.Clear();
+        SelectedDifferences.Clear();
         var record = Selected;
         if (record == null)
         {
             SelectedTitle = "Select a program";
             SelectedVersion = "";
             SelectedMeta = "Version evidence and the AI card show up here.";
+            Raise(nameof(HasSelectedAttention));
+            Raise(nameof(HasSelectedDifferences));
             return;
         }
 
         SelectedTitle = string.IsNullOrWhiteSpace(record.DisplayName) ? record.FileName : record.DisplayName;
         SelectedVersion = string.IsNullOrWhiteSpace(record.BestVersion) ? "No version found" : record.BestVersion;
-        SelectedMeta = string.Join(" · ", new[] { record.BestVersionConfidence, record.BestVersionSource, record.VersionNotes }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        SelectedMeta = string.Join(" · ", new[] { record.BestVersionConfidence, record.BestVersionSource }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        foreach (var reason in record.AttentionReasons)
+            SelectedAttention.Add(reason.Detail);
+        foreach (var reason in record.VersionDifferences)
+            SelectedDifferences.Add(reason.Detail);
+        Raise(nameof(HasSelectedAttention));
+        Raise(nameof(HasSelectedDifferences));
         AddFact("Path", record.FullPath);
         AddFact("Folder", record.FolderContext);
         AddFact("File", record.FileName);

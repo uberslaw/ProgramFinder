@@ -16,6 +16,11 @@
                 <Separator/>
                 <MenuItem Header="Export _AI pack" Click="ExportJson_Click" IsEnabled="{Binding CanExport}"/>
             </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="Program Finder _Help" InputGestureText="F1" Click="Help_Click"/>
+                <Separator/>
+                <MenuItem Header="_About Program Finder" Click="About_Click"/>
+            </MenuItem>
         </Menu>
         <DockPanel Margin="20,12,20,12">
         <StackPanel DockPanel.Dock="Top">

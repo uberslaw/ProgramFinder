@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private ScanCheckpoint? _checkpoint;
     private bool _prompting;
     private ProgramRecord? _pressedRecord;
+    private HelpWindow? _help;
 
     public MainWindow()
     {
@@ -92,6 +93,38 @@ public partial class MainWindow : Window
             FilterBox.SelectAll();
             e.Handled = true;
         }
+        else if (e.Key == Key.F1)
+        {
+            ShowHelp(null);
+            e.Handled = true;
+        }
+    }
+
+    private void Help_Click(object sender, RoutedEventArgs e) => ShowHelp(null);
+
+    private void About_Click(object sender, RoutedEventArgs e) => ShowHelp(HelpWindow.AboutTopic);
+
+    /// <param name="topic">The title of the topic to open, or null to leave the help where it is.</param>
+    private void ShowHelp(string? topic)
+    {
+        if (_help == null)
+        {
+            var help = new HelpWindow();
+            help.MatchLook(this);
+            help.PlaceOver(this);
+            help.Closed += (_, _) => _help = null;
+            _help = help;
+            help.Show();
+        }
+        else
+        {
+            if (_help.WindowState == WindowState.Minimized)
+                _help.WindowState = WindowState.Normal;
+            _help.Activate();
+        }
+
+        if (topic != null)
+            _help.ShowTopic(topic);
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)

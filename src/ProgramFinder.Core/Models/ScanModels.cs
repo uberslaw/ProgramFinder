@@ -1,0 +1,147 @@
+namespace ProgramFinder.Core;
+
+public sealed class ScanRequest
+{
+    public required string RootPath { get; init; }
+    public bool ReadSignatures { get; init; } = true;
+    public int MaxDegreeOfParallelism { get; init; } = 6;
+    public IReadOnlyCollection<string>? Extensions { get; init; }
+
+    public static IReadOnlyList<string> DefaultExtensions { get; } =
+    [
+        ".exe", ".msi", ".msp", ".msix", ".appx", ".msixbundle", ".appxbundle"
+    ];
+
+    public HashSet<string> ResolvedExtensions()
+    {
+        var source = Extensions is { Count: > 0 } ? Extensions : DefaultExtensions;
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in source)
+        {
+            if (string.IsNullOrWhiteSpace(item))
+                continue;
+            set.Add(item.StartsWith('.') ? item.ToLowerInvariant() : "." + item.ToLowerInvariant());
+        }
+        return set;
+    }
+}
+
+public sealed class ScanProgress
+{
+    public string Phase { get; init; } = "";
+    public string Message { get; init; } = "";
+    public string FolderCountLine { get; init; } = "";
+    public string ActivityLine { get; init; } = "";
+    public string TotalsLine { get; init; } = "";
+    public string ScanLine { get; init; } = "";
+    public int Discovered { get; init; }
+    public int Read { get; init; }
+    public int Total { get; init; }
+    public bool Indeterminate { get; init; }
+    public double Fraction { get; init; } = -1;
+    public bool CensusKnown { get; init; }
+    public int TopLevelFolderCount { get; init; }
+    public int SubfolderCount { get; init; }
+    public int ExeCount { get; init; }
+    public int MsiCount { get; init; }
+    public int MspCount { get; init; }
+    public int PackageCount { get; init; }
+}
+
+public sealed class ScanResult
+{
+    public string RootPath { get; init; } = "";
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset FinishedAt { get; init; }
+    public bool Cancelled { get; init; }
+    public bool ReadSignatures { get; init; }
+    public List<string> Extensions { get; init; } = [];
+    public List<string> Warnings { get; init; } = [];
+    public List<string> DiscoveryErrors { get; init; } = [];
+    public bool CensusKnown { get; init; }
+    public int TopLevelFolderCount { get; init; }
+    public int SubfolderCount { get; init; }
+    public int ExeCount { get; init; }
+    public int MsiCount { get; init; }
+    public int MspCount { get; init; }
+    public int PackageCount { get; init; }
+    public IReadOnlyList<ProgramRecord> Programs { get; init; } = [];
+}
+
+public sealed class ScanExport
+{
+    public const string HowToUseText =
+        "Each item in programs is one file from the share. aiBrief is a plain-language evidence card. " +
+        "searchQueries are suggested lookups, not facts. bestVersion is the best candidate extracted from the file or its path, " +
+        "with bestVersionSource and bestVersionConfidence. evidence lists every candidate. " +
+        "This file does not prove which version is published. Ask the assistant to search the vendor and confirm or correct the version, " +
+        "especially when versionDisagreement is true, bestVersionConfidence is low, weak, or none, or the version is 1.0.0.0 or 0.0.0.0. " +
+        "File system dates are not release dates. A file hash was not calculated. Download URLs come from Mark of the Web and have had query strings removed.";
+
+    public static string CurrentToolVersion { get; } =
+        typeof(ScanExport).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+
+    public string Tool { get; set; } = "Program Finder";
+    public string ToolVersion { get; set; } = CurrentToolVersion;
+    public int SchemaVersion { get; set; } = 1;
+    public string? HowToUseWithAi { get; set; } = HowToUseText;
+    public string? RootPath { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset FinishedAt { get; set; }
+    public bool Cancelled { get; set; }
+    public bool ReadSignatures { get; set; }
+    public List<string> Extensions { get; set; } = [];
+    public List<string> Warnings { get; set; } = [];
+    public List<string> DiscoveryErrors { get; set; } = [];
+    public bool CensusKnown { get; set; }
+    public int TopLevelFolderCount { get; set; }
+    public int SubfolderCount { get; set; }
+    public int ExeCount { get; set; }
+    public int MsiCount { get; set; }
+    public int MspCount { get; set; }
+    public int PackageCount { get; set; }
+    public string? Filter { get; set; }
+    public int TotalScanned { get; set; }
+    public int ProgramCount { get; set; }
+    /// <summary>
+    /// True when this pack was written while a scan was still reading files.
+    /// Older packs omit the field and load as false.
+    /// </summary>
+    public bool InProgress { get; set; }
+    public List<ProgramRecord> Programs { get; set; } = [];
+
+    public const string InProgressNote =
+        "This pack was exported while the scan was still in progress. It contains the files read so far.";
+}
+
+public sealed class ScanResume
+{
+    public IReadOnlyCollection<string> CompletedFolderPaths { get; init; } = [];
+    public bool RootFilesComplete { get; init; }
+    public IReadOnlyCollection<string> ReadFilePaths { get; init; } = [];
+    public IReadOnlyList<ScanResumeFolder> DiscoveredFolders { get; init; } = [];
+    public bool CensusKnown { get; init; }
+    public int TopLevelFolderCount { get; init; }
+    public int SubfolderCount { get; init; }
+    public int ExeCount { get; init; }
+    public int MsiCount { get; init; }
+    public int MspCount { get; init; }
+    public int PackageCount { get; init; }
+    public DateTimeOffset? StartedAt { get; init; }
+    public IReadOnlyList<string> DiscoveryErrors { get; init; } = [];
+}
+
+public sealed class ScanResumeFolder
+{
+    public string Path { get; init; } = "";
+    public string Name { get; init; } = "";
+    public bool IsTopLevel { get; init; }
+    public bool IsRootFiles { get; init; }
+    public bool ReadComplete { get; init; }
+    public int Subfolders { get; init; }
+    public int Exe { get; init; }
+    public int Msi { get; init; }
+    public int Msp { get; init; }
+    public int Packages { get; init; }
+    public IReadOnlyList<string> Files { get; init; } = [];
+}

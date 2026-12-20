@@ -1,0 +1,1002 @@
+namespace ProgramFinder.Core;
+
+public sealed class SoftwareFileScanner
+{
+    public async Task<ScanResult> ScanAsync(
+        ScanRequest request,
+        IProgress<ScanProgress>? progress,
+        Action<ProgramRecord>? onRecord,
+        CancellationToken cancellationToken,
+        ScanControl? control = null,
+        ScanResume? resume = null,
+        ScanCheckpoint? checkpoint = null)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.RootPath))
+            throw new ArgumentException("Choose a folder to scan.", nameof(request));
+
+        var extensions = request.ResolvedExtensions();
+        if (extensions.Count == 0)
+            throw new InvalidOperationException("Choose at least one file type to scan.");
+
+        var started = resume?.StartedAt is DateTimeOffset origin && origin != default
+            ? origin
+            : DateTimeOffset.Now;
+        var warnings = ScanWarnings.ForRoot(request.RootPath);
+        var discoveryErrors = new List<string>();
+        if (resume != null)
+        {
+            foreach (var error in resume.DiscoveryErrors)
+                discoveryErrors.Add(error);
+        }
+
+        var census = new Census();
+        var status = new Status();
+        var pace = new ProgressPace(progress);
+        status.Phase = "Listing";
+        status.FolderCount = ScanStatus.FoldersFound(0);
+        status.Activity = resume == null
+            ? "Listing the folders directly inside the scan folder…"
+            : "Checking the scan folder for folders that were not finished…";
+        status.Indeterminate = true;
+        status.Fraction = -1;
+        Publish(pace, status, census, force: true);
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (resume == null)
+                    Discover(request.RootPath, extensions, discoveryErrors, census, status, pace, control, cancellationToken, checkpoint, request, started);
+                else
+                    DiscoverResume(request.RootPath, extensions, discoveryErrors, census, status, pace, control, cancellationToken, resume, checkpoint);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+            return Build(request, started, warnings, discoveryErrors, census, [], cancelled: true);
+        }
+
+        var already = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (resume != null)
+        {
+            foreach (var path in resume.ReadFilePaths)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                    already.Add(Normalize(path));
+            }
+        }
+
+        var folders = census.Folders;
+        var workFiles = 0;
+        var alreadyInWork = 0;
+        foreach (var folder in folders)
+        {
+            workFiles += folder.Files.Count;
+            if (already.Count == 0)
+                continue;
+            foreach (var file in folder.Files)
+            {
+                if (already.Contains(Normalize(file)))
+                    alreadyInWork++;
+            }
+        }
+
+        var discoveredTotal = census.Exe + census.Msi + census.Msp + census.Packages;
+        var totalFiles = Math.Max(discoveredTotal, workFiles);
+        // Files in folders that already finished are not in the work list. Count them as done
+        // so the progress bar continues instead of starting over.
+        var read = alreadyInWork + Math.Max(0, totalFiles - workFiles);
+        if (totalFiles == 0)
+        {
+            status.Phase = "Finished";
+            status.Activity = "No executables or installer packages were found.";
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: true);
+            status.Indeterminate = false;
+            status.Fraction = 1;
+            Publish(pace, status, census, force: true);
+            checkpoint?.Finish(false, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+            return Build(request, started, warnings, discoveryErrors, census, [], cancelled: false);
+        }
+
+        var records = new List<ProgramRecord>(Math.Max(0, totalFiles - read));
+        var gate = new object();
+        var cancelled = false;
+        var parallel = Math.Clamp(request.MaxDegreeOfParallelism, 1, 16);
+        var topIndex = 0;
+        if (resume != null)
+        {
+            foreach (var path in resume.CompletedFolderPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                    topIndex++;
+            }
+        }
+
+        // MSI and MSP reads stay on one STA thread. The reader must not wait on this same thread.
+        using var installerThread = new StaThread();
+        try
+        {
+            foreach (var folder in folders)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                control?.Wait(cancellationToken);
+                if (folder.IsTopLevel)
+                    topIndex++;
+
+                var databases = new List<string>();
+                var others = new List<string>();
+                var skipped = 0;
+                foreach (var file in folder.Files)
+                {
+                    if (already.Count > 0 && already.Contains(Normalize(file)))
+                    {
+                        skipped++;
+                        continue;
+                    }
+
+                    if (IsDatabase(file))
+                        databases.Add(file);
+                    else
+                        others.Add(file);
+                }
+
+                var folderRead = skipped;
+                status.Phase = "Reading";
+                status.Indeterminate = false;
+                status.Discovered = totalFiles;
+                status.Total = totalFiles;
+                status.Read = read;
+                if (folder.IsTopLevel)
+                {
+                    status.Scan = ScanStatus.Scanning(topIndex, census.TopLevelFolderCount);
+                    status.Activity = ScanStatus.FolderSubfolders(folder.Name, folder.Subfolders);
+                    if (skipped > 0 && folder.Files.Count > 0)
+                        status.Activity += ". " + ScanStatus.Reading(skipped, folder.Files.Count);
+                }
+                else if (census.SingleFile)
+                {
+                    status.Scan = "";
+                    status.Activity = "Reading 1 file.";
+                }
+                else
+                {
+                    status.Scan = "Scanning files in the selected folder";
+                    status.Activity = skipped > 0 && folder.Files.Count > 0
+                        ? ScanStatus.Reading(skipped, folder.Files.Count)
+                        : ScanStatus.FolderSubfolders("This folder", 0);
+                }
+
+                status.Fraction = ReadFraction(read, totalFiles);
+                Publish(pace, status, census, force: false);
+                if (folder.Files.Count == 0 || (databases.Count == 0 && others.Count == 0))
+                {
+                    checkpoint?.FolderRead(folder.Path, folder.IsRootFiles);
+                    continue;
+                }
+
+                var packageTask = Task.Run(async () =>
+                {
+                    foreach (var file in databases)
+                    {
+                        control?.Wait(cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var record = await installerThread.RunAsync(
+                            () => ReadSafe(file, census.RelativeRoot, request.ReadSignatures),
+                            cancellationToken).ConfigureAwait(false);
+                        Accept(record);
+                    }
+                }, cancellationToken);
+
+                var otherTask = Parallel.ForEachAsync(others, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = parallel,
+                    CancellationToken = cancellationToken
+                }, (file, token) =>
+                {
+                    control?.Wait(token);
+                    Accept(ReadSafe(file, census.RelativeRoot, request.ReadSignatures));
+                    return ValueTask.CompletedTask;
+                });
+
+                await Task.WhenAll(packageTask, otherTask).ConfigureAwait(false);
+                checkpoint?.FolderRead(folder.Path, folder.IsRootFiles);
+
+                void Accept(ProgramRecord record)
+                {
+                    checkpoint?.Append(record);
+                    ScanProgress? update = null;
+                    lock (gate)
+                    {
+                        records.Add(record);
+                        var count = ++read;
+                        var inFolder = ++folderRead;
+                        if (count == totalFiles || inFolder == folder.Files.Count || inFolder % 20 == 0)
+                        {
+                            if (folder.IsTopLevel)
+                            {
+                                status.Scan = ScanStatus.Scanning(topIndex, census.TopLevelFolderCount);
+                                status.Activity = ScanStatus.FolderSubfolders(folder.Name, folder.Subfolders)
+                                    + ". " + ScanStatus.Reading(inFolder, folder.Files.Count);
+                            }
+                            else if (census.SingleFile)
+                            {
+                                status.Activity = "Reading 1 file.";
+                            }
+                            else
+                            {
+                                status.Scan = "Scanning files in the selected folder";
+                                status.Activity = ScanStatus.Reading(inFolder, folder.Files.Count);
+                            }
+
+                            status.Phase = "Reading";
+                            status.Read = count;
+                            status.Total = totalFiles;
+                            status.Discovered = totalFiles;
+                            status.Indeterminate = false;
+                            status.Fraction = ReadFraction(count, totalFiles);
+                            if (pace.Due(count == totalFiles))
+                                update = status.Snapshot();
+                        }
+                    }
+
+                    onRecord?.Invoke(record);
+                    if (update != null)
+                        pace.Send(update);
+                }
+            }
+        }
+        catch (Exception ex) when (IsCancellation(ex))
+        {
+            cancelled = true;
+        }
+
+        var ordered = records
+            .OrderBy(record => record.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        status.Phase = "Finished";
+        status.Scan = cancelled ? "Scan cancelled." : "Scan finished.";
+        status.Activity = cancelled
+            ? $"{ordered.Count:N0} files were read."
+            : $"{ordered.Count:N0} files read.";
+        status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: true);
+        status.Read = cancelled ? read : totalFiles;
+        status.Total = totalFiles;
+        status.Discovered = totalFiles;
+        status.Indeterminate = false;
+        status.Fraction = 1;
+        Publish(pace, status, census, force: true);
+        checkpoint?.Finish(cancelled, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+
+        return Build(request, started, warnings, discoveryErrors, census, ordered, cancelled);
+    }
+
+    private static void Discover(
+        string rootPath,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        Census census,
+        Status status,
+        ProgressPace pace,
+        ScanControl? control,
+        CancellationToken cancellationToken,
+        ScanCheckpoint? checkpoint,
+        ScanRequest request,
+        DateTimeOffset started)
+    {
+        control?.Wait(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var fullRoot = Path.GetFullPath(rootPath);
+        census.Known = true;
+        census.ResultRoot = fullRoot;
+
+        if (File.Exists(fullRoot))
+        {
+            checkpoint?.StartNew(fullRoot, request, started);
+            var directory = Path.GetDirectoryName(fullRoot) ?? fullRoot;
+            census.RelativeRoot = directory;
+            census.SingleFile = true;
+            status.FolderCount = "";
+            status.Activity = "Reading 1 file.";
+            status.Phase = "Reading";
+            if (!extensions.Contains(Path.GetExtension(fullRoot)) || IsReparse(fullRoot))
+            {
+                Publish(pace, status, census, force: true);
+                return;
+            }
+
+            var one = new FolderWork { Name = Path.GetFileName(fullRoot), IsRootFiles = true, Path = fullRoot };
+            AddFile(census, one, fullRoot);
+            census.Folders.Add(one);
+            SaveFolder(checkpoint, one, census, discoveryErrors);
+            status.Totals = ScanStatus.Totals(0, census.Msi, census.Exe, census.Msp, census.Packages, complete: true);
+            Publish(pace, status, census, force: true);
+            return;
+        }
+
+        if (!Directory.Exists(fullRoot))
+            throw new DirectoryNotFoundException($"Folder not found: {fullRoot}");
+
+        checkpoint?.StartNew(fullRoot, request, started);
+        census.RelativeRoot = fullRoot;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var topLevel = new List<string>();
+        var rootFiles = new FolderWork { Name = "files in this folder", IsRootFiles = true, Path = fullRoot };
+
+        IEnumerable<string> rootEntries;
+        try
+        {
+            rootEntries = Directory.EnumerateFileSystemEntries(fullRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Cannot read {fullRoot}. {ex.Message}", ex);
+        }
+
+        foreach (var entry in rootEntries)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
+                continue;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
+                    continue;
+                topLevel.Add(entry);
+                census.TopLevelFolderCount = topLevel.Count;
+                status.Phase = "Listing";
+                status.FolderCount = ScanStatus.FoldersFound(topLevel.Count);
+                status.Activity = "Listing the folders directly inside the scan folder…";
+                status.Indeterminate = true;
+                status.Fraction = -1;
+                Publish(pace, status, census, force: topLevel.Count == 1);
+                continue;
+            }
+
+            if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(entry))
+                continue;
+            AddFile(census, rootFiles, entry);
+        }
+
+        status.FolderCount = census.TopLevelFolderCount == 0 && rootFiles.Files.Count > 0
+            ? "No top level folders. Files sit directly in the selected folder."
+            : ScanStatus.FoldersFound(census.TopLevelFolderCount);
+        status.Indeterminate = false;
+        Publish(pace, status, census, force: true);
+
+        topLevel.Sort(StringComparer.OrdinalIgnoreCase);
+        if (rootFiles.Files.Count > 0)
+        {
+            census.Folders.Add(rootFiles);
+            SaveFolder(checkpoint, rootFiles, census, discoveryErrors);
+            status.Phase = "Enumerating";
+            status.Activity = "Files in the selected folder: " + ScanStatus.FileCounts(rootFiles.Msi, rootFiles.Exe, rootFiles.Msp, rootFiles.Packages);
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: false);
+            status.Fraction = 0;
+            Publish(pace, status, census, force: true);
+        }
+
+        var index = 0;
+        foreach (var directory in topLevel)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            index++;
+            var folder = new FolderWork
+            {
+                Name = Path.GetFileName(directory),
+                IsTopLevel = true,
+                Path = directory
+            };
+            Walk(directory, folder, census, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count);
+            census.Folders.Add(folder);
+            SaveFolder(checkpoint, folder, census, discoveryErrors);
+            status.Phase = "Enumerating";
+            status.FolderCount = ScanStatus.FoldersFound(census.TopLevelFolderCount);
+            status.Activity = ScanStatus.Enumerating(folder.Name, index, topLevel.Count, folder.Subfolders, folder.Msi, folder.Exe, folder.Msp, folder.Packages);
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: index == topLevel.Count);
+            status.Scan = "";
+            status.Indeterminate = false;
+            status.Fraction = EnumFraction(index, topLevel.Count);
+            status.Discovered = census.Exe + census.Msi + census.Msp + census.Packages;
+            Publish(pace, status, census, force: index == topLevel.Count);
+        }
+
+        if (topLevel.Count == 0)
+        {
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: true);
+            status.Fraction = 0.5;
+            status.Indeterminate = false;
+            Publish(pace, status, census, force: true);
+        }
+    }
+
+    private static void Walk(
+        string rootDirectory,
+        FolderWork folder,
+        Census census,
+        HashSet<string> seen,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        Status status,
+        ProgressPace pace,
+        ScanControl? control,
+        CancellationToken cancellationToken,
+        int index,
+        int total)
+    {
+        var pending = new Stack<string>();
+        pending.Push(rootDirectory);
+        while (pending.Count > 0)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var directory = pending.Pop();
+            IEnumerable<string> entries;
+            try
+            {
+                entries = Directory.EnumerateFileSystemEntries(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                discoveryErrors.Add($"{directory}: {ex.Message}");
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                control?.Wait(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
+                    continue;
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    continue;
+
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
+                        continue;
+                    folder.Subfolders++;
+                    census.SubfolderCount++;
+                    pending.Push(entry);
+                    ReportWalk();
+                    continue;
+                }
+
+                if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(entry))
+                    continue;
+                AddFile(census, folder, entry);
+                ReportWalk();
+            }
+        }
+
+        void ReportWalk()
+        {
+            status.Phase = "Enumerating";
+            status.FolderCount = ScanStatus.FoldersFound(total);
+            status.Activity = ScanStatus.Enumerating(folder.Name, index, total, folder.Subfolders, folder.Msi, folder.Exe, folder.Msp, folder.Packages);
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: false);
+            status.Indeterminate = false;
+            status.Fraction = EnumFraction(index, total);
+            status.Discovered = census.Exe + census.Msi + census.Msp + census.Packages;
+            Publish(pace, status, census, force: false);
+        }
+    }
+
+    private static void DiscoverResume(
+        string rootPath,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        Census census,
+        Status status,
+        ProgressPace pace,
+        ScanControl? control,
+        CancellationToken cancellationToken,
+        ScanResume resume,
+        ScanCheckpoint? checkpoint)
+    {
+        control?.Wait(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var fullRoot = Path.GetFullPath(rootPath);
+        census.Known = true;
+        census.ResultRoot = fullRoot;
+        if (resume.CensusKnown)
+        {
+            census.TopLevelFolderCount = resume.TopLevelFolderCount;
+            census.SubfolderCount = resume.SubfolderCount;
+            census.Exe = resume.ExeCount;
+            census.Msi = resume.MsiCount;
+            census.Msp = resume.MspCount;
+            census.Packages = resume.PackageCount;
+        }
+
+        if (File.Exists(fullRoot))
+        {
+            var directory = Path.GetDirectoryName(fullRoot) ?? fullRoot;
+            census.RelativeRoot = directory;
+            census.SingleFile = true;
+            status.FolderCount = "";
+            status.Activity = "Reading 1 file.";
+            status.Phase = "Reading";
+            if (!extensions.Contains(Path.GetExtension(fullRoot)) || IsReparse(fullRoot))
+            {
+                Publish(pace, status, census, force: true);
+                return;
+            }
+
+            var one = new FolderWork { Name = Path.GetFileName(fullRoot), IsRootFiles = true, Path = fullRoot };
+            AddFile(census, one, fullRoot);
+            census.Folders.Add(one);
+            SaveFolder(checkpoint, one, census, discoveryErrors);
+            status.Totals = ScanStatus.Totals(0, census.Msi, census.Exe, census.Msp, census.Packages, complete: true);
+            Publish(pace, status, census, force: true);
+            return;
+        }
+
+        if (!Directory.Exists(fullRoot))
+            throw new DirectoryNotFoundException($"Folder not found: {fullRoot}");
+
+        census.RelativeRoot = fullRoot;
+        status.Phase = "Listing";
+        status.Activity = "Checking the scan folder for folders that were not finished…";
+        status.Indeterminate = true;
+        status.Fraction = -1;
+        Publish(pace, status, census, force: true);
+
+        var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in resume.CompletedFolderPaths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+                completed.Add(Normalize(path));
+        }
+
+        var discovered = new Dictionary<string, ScanResumeFolder>(StringComparer.OrdinalIgnoreCase);
+        ScanResumeFolder? rootSaved = null;
+        foreach (var folder in resume.DiscoveredFolders)
+        {
+            if (folder.IsRootFiles)
+            {
+                rootSaved ??= folder;
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(folder.Path))
+                continue;
+            discovered[Normalize(folder.Path)] = folder;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pendingWalk = new List<string>();
+        var restored = new List<FolderWork>();
+        var seenTop = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        FolderWork? rootFiles = null;
+        var enumerateRootFiles = false;
+        if (!resume.RootFilesComplete && rootSaved != null)
+        {
+            rootFiles = FromResume(rootSaved, fullRoot);
+            foreach (var file in rootFiles.Files)
+                seen.Add(Normalize(file));
+        }
+        else if (!resume.RootFilesComplete)
+        {
+            rootFiles = new FolderWork { Name = "files in this folder", IsRootFiles = true, Path = fullRoot };
+            enumerateRootFiles = true;
+        }
+
+        IEnumerable<string> rootEntries;
+        try
+        {
+            rootEntries = Directory.EnumerateFileSystemEntries(fullRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Cannot read {fullRoot}. {ex.Message}", ex);
+        }
+
+        foreach (var entry in rootEntries)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
+                continue;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
+                    continue;
+                var full = Normalize(entry);
+                if (!seenTop.Add(full))
+                    continue;
+                if (completed.Contains(full))
+                    continue;
+                if (discovered.TryGetValue(full, out var saved))
+                    restored.Add(FromResume(saved, full));
+                else
+                    pendingWalk.Add(full);
+                continue;
+            }
+
+            if (!enumerateRootFiles || rootFiles == null)
+                continue;
+            if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(Normalize(entry)))
+                continue;
+            AddFile(census, rootFiles, entry);
+        }
+
+        census.TopLevelFolderCount = seenTop.Count;
+        status.FolderCount = census.TopLevelFolderCount == 0 && (rootFiles?.Files.Count ?? 0) > 0
+            ? "No top level folders. Files sit directly in the selected folder."
+            : ScanStatus.FoldersFound(census.TopLevelFolderCount);
+        status.Indeterminate = false;
+        Publish(pace, status, census, force: true);
+
+        if (rootFiles != null && rootFiles.Files.Count > 0)
+        {
+            census.Folders.Add(rootFiles);
+            if (enumerateRootFiles)
+                SaveFolder(checkpoint, rootFiles, census, discoveryErrors);
+            status.Phase = "Enumerating";
+            status.Activity = "Files in the selected folder: " + ScanStatus.FileCounts(rootFiles.Msi, rootFiles.Exe, rootFiles.Msp, rootFiles.Packages);
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: false);
+            status.Fraction = 0;
+            Publish(pace, status, census, force: true);
+        }
+
+        var ordered = new List<(string Name, FolderWork? Restored, string? WalkPath)>(restored.Count + pendingWalk.Count);
+        foreach (var folder in restored)
+            ordered.Add((folder.Name, folder, null));
+        foreach (var directory in pendingWalk)
+            ordered.Add((Path.GetFileName(directory), null, directory));
+        ordered.Sort((left, right) => string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase));
+
+        var walked = 0;
+        foreach (var item in ordered)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (item.Restored != null)
+            {
+                foreach (var file in item.Restored.Files)
+                    seen.Add(Normalize(file));
+                census.Folders.Add(item.Restored);
+                continue;
+            }
+
+            walked++;
+            var folder = new FolderWork
+            {
+                Name = item.Name,
+                IsTopLevel = true,
+                Path = item.WalkPath!
+            };
+            Walk(item.WalkPath!, folder, census, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count);
+            census.Folders.Add(folder);
+            SaveFolder(checkpoint, folder, census, discoveryErrors);
+            status.Phase = "Enumerating";
+            status.FolderCount = ScanStatus.FoldersFound(census.TopLevelFolderCount);
+            status.Activity = ScanStatus.Enumerating(folder.Name, walked, pendingWalk.Count, folder.Subfolders, folder.Msi, folder.Exe, folder.Msp, folder.Packages);
+            status.Totals = ScanStatus.Totals(census.SubfolderCount, census.Msi, census.Exe, census.Msp, census.Packages, complete: walked == pendingWalk.Count);
+            status.Scan = "";
+            status.Indeterminate = false;
+            status.Fraction = EnumFraction(walked, pendingWalk.Count);
+            status.Discovered = census.Exe + census.Msi + census.Msp + census.Packages;
+            Publish(pace, status, census, force: walked == pendingWalk.Count);
+        }
+    }
+
+    private static FolderWork FromResume(ScanResumeFolder saved, string path)
+    {
+        var name = saved.Name;
+        if (string.IsNullOrWhiteSpace(name))
+            name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var folder = new FolderWork
+        {
+            Path = path,
+            Name = string.IsNullOrWhiteSpace(name) ? path : name,
+            IsTopLevel = saved.IsTopLevel,
+            IsRootFiles = saved.IsRootFiles,
+            Subfolders = saved.Subfolders,
+            Exe = saved.Exe,
+            Msi = saved.Msi,
+            Msp = saved.Msp,
+            Packages = saved.Packages
+        };
+        foreach (var file in saved.Files)
+        {
+            if (!string.IsNullOrWhiteSpace(file))
+                folder.Files.Add(file);
+        }
+
+        return folder;
+    }
+
+    private static void SaveFolder(ScanCheckpoint? checkpoint, FolderWork folder, Census census, List<string> discoveryErrors)
+    {
+        if (checkpoint == null || string.IsNullOrWhiteSpace(folder.Path))
+            return;
+        checkpoint.FolderEnumerated(new ScanCheckpointFolder
+        {
+            Path = folder.Path,
+            Name = folder.Name,
+            IsTopLevel = folder.IsTopLevel,
+            IsRootFiles = folder.IsRootFiles,
+            EnumerationComplete = true,
+            Subfolders = folder.Subfolders,
+            Exe = folder.Exe,
+            Msi = folder.Msi,
+            Msp = folder.Msp,
+            Packages = folder.Packages,
+            Files = folder.Files.ToList()
+        }, CensusOf(census), discoveryErrors);
+    }
+
+    private static ScanCensus CensusOf(Census census) => new()
+    {
+        Known = census.Known,
+        TopLevelFolderCount = census.TopLevelFolderCount,
+        SubfolderCount = census.SubfolderCount,
+        ExeCount = census.Exe,
+        MsiCount = census.Msi,
+        MspCount = census.Msp,
+        PackageCount = census.Packages
+    };
+
+    private static string Normalize(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return path;
+        }
+    }
+
+    private static void Publish(ProgressPace pace, Status status, Census census, bool force)
+    {
+        status.CensusKnown = census.Known;
+        status.TopLevelFolderCount = census.TopLevelFolderCount;
+        status.SubfolderCount = census.SubfolderCount;
+        status.Exe = census.Exe;
+        status.Msi = census.Msi;
+        status.Msp = census.Msp;
+        status.Packages = census.Packages;
+        if (!pace.Due(force))
+            return;
+        pace.Send(status.Snapshot());
+    }
+
+    private static double EnumFraction(int index, int total) =>
+        total <= 0 ? 0 : 0.5 * index / total;
+
+    private static double ReadFraction(int read, int total) =>
+        total <= 0 ? 1 : 0.5 + (0.5 * read / total);
+
+    private static void AddFile(Census census, FolderWork folder, string path)
+    {
+        folder.Files.Add(path);
+        var extension = Path.GetExtension(path);
+        if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Exe++;
+            census.Exe++;
+        }
+        else if (extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Msi++;
+            census.Msi++;
+        }
+        else if (extension.Equals(".msp", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Msp++;
+            census.Msp++;
+        }
+        else
+        {
+            folder.Packages++;
+            census.Packages++;
+        }
+    }
+
+    private static bool TryGetAttributes(string path, List<string> discoveryErrors, out FileAttributes attributes)
+    {
+        try
+        {
+            attributes = File.GetAttributes(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            discoveryErrors.Add($"{path}: {ex.Message}");
+            attributes = default;
+            return false;
+        }
+    }
+
+    private static ProgramRecord ReadSafe(string path, string relativeRoot, bool readSignatures)
+    {
+        try
+        {
+            return FileMetadataReader.Read(path, relativeRoot, readSignatures);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return FileMetadataReader.Failed(path, relativeRoot, ex.Message);
+        }
+    }
+
+    private static ScanResult Build(
+        ScanRequest request,
+        DateTimeOffset started,
+        List<string> warnings,
+        List<string> discoveryErrors,
+        Census census,
+        List<ProgramRecord> programs,
+        bool cancelled)
+    {
+        return new ScanResult
+        {
+            RootPath = census.ResultRoot,
+            StartedAt = started,
+            FinishedAt = DateTimeOffset.Now,
+            Cancelled = cancelled,
+            ReadSignatures = request.ReadSignatures,
+            Extensions = request.ResolvedExtensions().OrderBy(extension => extension, StringComparer.OrdinalIgnoreCase).ToList(),
+            Warnings = warnings,
+            DiscoveryErrors = discoveryErrors,
+            CensusKnown = census.Known,
+            TopLevelFolderCount = census.TopLevelFolderCount,
+            SubfolderCount = census.SubfolderCount,
+            ExeCount = census.Exe,
+            MsiCount = census.Msi,
+            MspCount = census.Msp,
+            PackageCount = census.Packages,
+            Programs = programs
+        };
+    }
+
+    private static bool IsDatabase(string path)
+    {
+        var extension = Path.GetExtension(path);
+        return extension.Equals(".msi", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".msp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsReparse(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsCancellation(Exception exception)
+    {
+        if (exception is OperationCanceledException)
+            return true;
+        if (exception is AggregateException aggregate)
+            return aggregate.Flatten().InnerExceptions.All(item => item is OperationCanceledException);
+        return false;
+    }
+
+    private sealed class Census
+    {
+        public bool Known;
+        public bool SingleFile;
+        public string ResultRoot = "";
+        public string RelativeRoot = "";
+        public int TopLevelFolderCount;
+        public int SubfolderCount;
+        public int Exe;
+        public int Msi;
+        public int Msp;
+        public int Packages;
+        public List<FolderWork> Folders { get; } = [];
+    }
+
+    private sealed class FolderWork
+    {
+        public string Path = "";
+        public string Name = "";
+        public bool IsTopLevel;
+        public bool IsRootFiles;
+        public int Subfolders;
+        public int Exe;
+        public int Msi;
+        public int Msp;
+        public int Packages;
+        public List<string> Files { get; } = [];
+    }
+
+    private sealed class Status
+    {
+        public string Phase = "";
+        public string FolderCount = "";
+        public string Activity = "";
+        public string Totals = "";
+        public string Scan = "";
+        public int Discovered;
+        public int Read;
+        public int Total;
+        public bool Indeterminate = true;
+        public double Fraction = -1;
+        public bool CensusKnown;
+        public int TopLevelFolderCount;
+        public int SubfolderCount;
+        public int Exe;
+        public int Msi;
+        public int Msp;
+        public int Packages;
+
+        public ScanProgress Snapshot()
+        {
+            string message;
+            if (Phase == "Listing" && FolderCount.Length > 0)
+                message = FolderCount;
+            else if (Scan.Length > 0 && Activity.Length > 0)
+                message = Scan.EndsWith('.') ? Scan + " " + Activity : Scan + ". " + Activity;
+            else if (Scan.Length > 0)
+                message = Scan;
+            else
+                message = Activity.Length > 0 ? Activity : FolderCount;
+            return new ScanProgress
+            {
+                Phase = Phase,
+                Message = message,
+                FolderCountLine = FolderCount,
+                ActivityLine = Activity,
+                TotalsLine = Totals,
+                ScanLine = Scan,
+                Discovered = Discovered,
+                Read = Read,
+                Total = Total,
+                Indeterminate = Indeterminate,
+                Fraction = Fraction,
+                CensusKnown = CensusKnown,
+                TopLevelFolderCount = TopLevelFolderCount,
+                SubfolderCount = SubfolderCount,
+                ExeCount = Exe,
+                MsiCount = Msi,
+                MspCount = Msp,
+                PackageCount = Packages
+            };
+        }
+    }
+
+    private sealed class ProgressPace
+    {
+        private readonly IProgress<ScanProgress>? _progress;
+        private long _last;
+
+        public ProgressPace(IProgress<ScanProgress>? progress) => _progress = progress;
+
+        public bool Due(bool force)
+        {
+            if (_progress == null)
+                return false;
+            var now = Environment.TickCount64;
+            if (!force && now - _last < 100)
+                return false;
+            _last = now;
+            return true;
+        }
+
+        public void Send(ScanProgress update) => _progress?.Report(update);
+    }
+}

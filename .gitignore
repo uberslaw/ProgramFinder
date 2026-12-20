@@ -1,0 +1,44 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+bld/
+[Bb]uild/
+dist/
+publish/
+out/
+artifacts/
+.vs/
+TestResults/
+
+# Package restore folders
+node_modules/
+packages/
+*.nupkg
+
+# Compiled binaries and native linker outputs
+*.exe
+*.dll
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.lib
+*.msi
+*.cache
+*.suo
+*.user
+
+# Logs
+logs/
+*.log
+
+# Secrets
+.env
+*.pfx
+*.snk

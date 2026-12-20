@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ProgramFinder.App/ProgramFinder.App.csproj" />
+    <Project Path="src/ProgramFinder.Core/ProgramFinder.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ProgramFinder.Tests/ProgramFinder.Tests.csproj" />
+  </Folder>
+</Solution>

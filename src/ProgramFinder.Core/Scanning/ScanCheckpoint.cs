@@ -129,7 +129,8 @@ public sealed class ScanCheckpoint : IDisposable
         var state = TryReadState(directory);
         if (state == null)
             return null;
-        var programs = ReadPrograms(Path.Combine(directory, ProgramsFileName));
+        var scannedAt = state.FinishedAt ?? (state.StartedAt == default ? null : state.StartedAt);
+        var programs = ReadPrograms(Path.Combine(directory, ProgramsFileName), scannedAt);
         return new ScanCheckpointSnapshot { State = state, Programs = programs };
     }
 
@@ -340,7 +341,8 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
-    public static List<ProgramRecord> ReadPrograms(string path)
+    /// <param name="scannedAt">When the saved scan ran. Used if a record from an older build has to be assessed again.</param>
+    public static List<ProgramRecord> ReadPrograms(string path, DateTimeOffset? scannedAt = null)
     {
         var programs = new List<ProgramRecord>();
         if (!File.Exists(path))
@@ -366,6 +368,7 @@ public sealed class ScanCheckpoint : IDisposable
                 continue;
             if (!seen.Add(record.FullPath))
                 continue;
+            ProgramRecordFinisher.Refresh(record, scannedAt);
             programs.Add(record);
         }
 

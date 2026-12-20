@@ -41,6 +41,14 @@ public static class ScanExportWriter
         var export = JsonSerializer.Deserialize<ScanExport>(File.ReadAllText(path), JsonOptions)
             ?? throw new InvalidDataException($"The pack did not contain any data: {path}");
         export.Programs ??= [];
+        export.Programs.RemoveAll(program => program == null);
+        export.Extensions ??= [];
+        export.Warnings ??= [];
+        export.DiscoveryErrors ??= [];
+        // Packs written before reasons existed are assessed again here, from the values they carry.
+        DateTimeOffset? scannedAt = export.FinishedAt == default ? null : export.FinishedAt;
+        foreach (var program in export.Programs)
+            ProgramRecordFinisher.Refresh(program, scannedAt);
         return export;
     }
 
@@ -50,7 +58,8 @@ public static class ScanExportWriter
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        const string header = "fileName,relativePath,fullPath,displayName,productName,publisher,bestVersion,bestVersionSource,bestVersionConfidence,versionDisagreement,versionNotes,fileVersion,productVersion,kind,role,architecture,isSigned,signer,downloadUrl,sizeBytes,modifiedUtc,readError,searchQueries";
+        // New columns go on the end so a sheet built on the earlier column order keeps working.
+        const string header = "fileName,relativePath,fullPath,displayName,productName,publisher,bestVersion,bestVersionSource,bestVersionConfidence,versionDisagreement,versionNotes,fileVersion,productVersion,kind,role,architecture,isSigned,signer,downloadUrl,sizeBytes,modifiedUtc,readError,searchQueries,needsAttention,attentionReasonCodes,attentionReasons,versionDifferenceCodes,versionDifferences";
         var lines = new List<string> { header };
         foreach (var program in programs)
         {
@@ -77,7 +86,12 @@ public static class ScanExportWriter
                 program.SizeBytes?.ToString() ?? "",
                 Cell(program.ModifiedUtc?.ToUniversalTime().ToString("o")),
                 Cell(program.ReadError),
-                Cell(string.Join(" | ", program.SearchQueries))));
+                Cell(string.Join(" | ", program.SearchQueries)),
+                program.NeedsAttention ? "true" : "false",
+                Cell(string.Join(" | ", program.AttentionReasons.Select(reason => reason.Code))),
+                Cell(string.Join(" | ", program.AttentionReasons.Select(reason => reason.Detail))),
+                Cell(string.Join(" | ", program.VersionDifferences.Select(reason => reason.Code))),
+                Cell(string.Join(" | ", program.VersionDifferences.Select(reason => reason.Detail)))));
         }
 
         File.WriteAllLines(path, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));

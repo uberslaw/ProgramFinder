@@ -46,6 +46,19 @@ public sealed class ScanProgress
     public int MsiCount { get; init; }
     public int MspCount { get; init; }
     public int PackageCount { get; init; }
+    /// <summary>Top level folders whose file list is complete. Files in them may still be unread.</summary>
+    public int TopLevelFoldersListed { get; init; }
+    /// <summary>
+    /// Top level folders with nothing left to do, including ones finished in an earlier session of a
+    /// resumed scan and ones that could not be read.
+    /// </summary>
+    public int TopLevelFoldersFinished { get; init; }
+    /// <summary>The folder being listed or read right now. Empty when the scan has ended.</summary>
+    public string CurrentFolderPath { get; init; } = "";
+    /// <summary>True when <see cref="CurrentFolderPath"/> is the scan folder itself.</summary>
+    public bool CurrentFolderIsRoot { get; init; }
+    /// <summary>Folders that could not be read so far. It ends equal to the number of discovery errors.</summary>
+    public int UnreadableCount { get; init; }
 }
 
 public sealed class ScanResult
@@ -60,6 +73,8 @@ public sealed class ScanResult
     public List<string> DiscoveryErrors { get; init; } = [];
     public bool CensusKnown { get; init; }
     public int TopLevelFolderCount { get; init; }
+    /// <summary>Top level folders with nothing left to do when the scan ended.</summary>
+    public int TopLevelFoldersFinished { get; init; }
     public int SubfolderCount { get; init; }
     public int ExeCount { get; init; }
     public int MsiCount { get; init; }

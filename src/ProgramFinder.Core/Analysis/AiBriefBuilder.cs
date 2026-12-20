@@ -32,7 +32,8 @@ internal static class AiBriefBuilder
             .ToList();
     }
 
-    public static string Build(ProgramRecord record)
+    /// <param name="scannedAt">When the file was scanned, if that was not just now. Used to judge the signer certificate.</param>
+    public static string Build(ProgramRecord record, DateTimeOffset? scannedAt = null)
     {
         var brief = new StringBuilder();
         brief.AppendLine("Program Finder evidence card");
@@ -81,7 +82,7 @@ internal static class AiBriefBuilder
         Line(brief, "Signer subject", record.SignerSubject);
         Line(brief, "Signer thumbprint", record.SignerThumbprint);
         Line(brief, "Signer certificate valid through", EvidenceText.Utc(record.SignerNotAfterUtc));
-        if (record.SignerNotAfterUtc is DateTimeOffset expiry && expiry < DateTimeOffset.UtcNow)
+        if (record.SignerNotAfterUtc is DateTimeOffset expiry && expiry < (scannedAt ?? DateTimeOffset.UtcNow))
             brief.AppendLine("Signer certificate was expired at the time of the scan.");
         Line(brief, "Signature read error", record.SignatureError);
         Break(brief);
@@ -105,7 +106,22 @@ internal static class AiBriefBuilder
         Line(brief, "Chosen version", record.BestVersion);
         Line(brief, "Chosen version source", record.BestVersionSource);
         Line(brief, "Confidence", record.BestVersionConfidence);
-        Line(brief, "Version notes", record.VersionNotes);
+        if (record.AttentionReasons.Count > 0)
+        {
+            brief.AppendLine("Needs a closer look: yes");
+            Reasons(brief, record.AttentionReasons);
+        }
+        else
+        {
+            brief.AppendLine("Needs a closer look: no");
+        }
+
+        if (record.VersionDifferences.Count > 0)
+        {
+            brief.AppendLine("Differences between sources (for information, these do not put the version in doubt):");
+            Reasons(brief, record.VersionDifferences);
+        }
+
         if (record.Evidence.Count > 0)
         {
             brief.AppendLine("Other version evidence:");
@@ -142,6 +158,12 @@ internal static class AiBriefBuilder
         brief.AppendLine();
         brief.AppendLine("File system dates are not release dates. No file hash was calculated.");
         return brief.ToString().TrimEnd();
+    }
+
+    private static void Reasons(StringBuilder brief, List<VersionReason> reasons)
+    {
+        foreach (var reason in reasons)
+            brief.Append("- ").Append(reason.Detail).Append(" [").Append(reason.Code).AppendLine("]");
     }
 
     private static void Break(StringBuilder brief)

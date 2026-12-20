@@ -75,7 +75,12 @@ public sealed class ScanExport
         "searchQueries are suggested lookups, not facts. bestVersion is the best candidate extracted from the file or its path, " +
         "with bestVersionSource and bestVersionConfidence. evidence lists every candidate. " +
         "This file does not prove which version is published. Ask the assistant to search the vendor and confirm or correct the version, " +
-        "especially when versionDisagreement is true, bestVersionConfidence is low, weak, or none, or the version is 1.0.0.0 or 0.0.0.0. " +
+        "especially when needsAttention is true. attentionReasons then says why, each with a code, a summary, a detail, and the sources involved: " +
+        "read-error, no-version, placeholder-version (1.0.0.0 or 0.0.0.0 style defaults), low-confidence (only a guess from a name or a folder), " +
+        "or conflicting-guesses (the file has no usable version of its own and the names around it disagree, which also sets versionDisagreement). " +
+        "versionDifferences lists sources that differ from the chosen version, for information only: a folder name, a file name, a product name, " +
+        "FileVersion against ProductVersion, or the numeric PE version. Those usually differ by design and do not set needsAttention, " +
+        "but file-name-differs can reveal a renamed or mislabelled installer. " +
         "File system dates are not release dates. A file hash was not calculated. Download URLs come from Mark of the Web and have had query strings removed.";
 
     public static string CurrentToolVersion { get; } =

@@ -30,6 +30,26 @@ internal static partial class Versions
         return true;
     }
 
+    /// <summary>
+    /// Looser than <see cref="Same"/>, for deciding whether two sources differ. A shorter version that
+    /// is a prefix of a longer one agrees with it, so 4.13.39 agrees with 4.13.39.59135.
+    /// </summary>
+    public static bool Agree(string? left, string? right)
+    {
+        var leftParts = Parts(left);
+        var rightParts = Parts(right);
+        if (leftParts.Length == 0 || rightParts.Length == 0)
+            return string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        var count = Math.Min(leftParts.Length, rightParts.Length);
+        for (var index = 0; index < count; index++)
+        {
+            if (leftParts[index] != rightParts[index])
+                return false;
+        }
+        return true;
+    }
+
     public static string? Token(string? value)
     {
         var parts = Parts(value);

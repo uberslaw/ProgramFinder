@@ -61,9 +61,20 @@ public sealed class ProgramRecord
     public string? BestVersion { get; set; }
     public string? BestVersionSource { get; set; }
     public string? BestVersionConfidence { get; set; }
+    /// <summary>True only when <see cref="AttentionReasons"/> holds a conflicting-guesses reason.</summary>
     public bool VersionDisagreement { get; set; }
     public string? VersionNotes { get; set; }
+    /// <summary>True when <see cref="AttentionReasons"/> is not empty.</summary>
     public bool NeedsAttention { get; set; }
+    /// <summary>Why the chosen version is in doubt. Empty when it is not.</summary>
+    public List<VersionReason> AttentionReasons { get; set; } = [];
+    /// <summary>Sources that differ from the chosen version. Information only.</summary>
+    public List<VersionReason> VersionDifferences { get; set; } = [];
+    /// <summary>
+    /// Which flagging rules produced the fields above. Records written before reasons existed omit it
+    /// and load as 0, which tells the loader to assess them again.
+    /// </summary>
+    public int AssessmentVersion { get; set; }
     public List<VersionEvidence> Evidence { get; set; } = [];
 
     public List<string> SearchQueries { get; set; } = [];
@@ -72,6 +83,31 @@ public sealed class ProgramRecord
 
     [JsonIgnore]
     public string? ChangeLabel { get; set; }
+
+    /// <summary>Every reason in full, one per line, for a tooltip. Null when there are none.</summary>
+    [JsonIgnore]
+    public string? ReasonsDisplay
+    {
+        get
+        {
+            var attention = AttentionReasons ?? [];
+            var differences = VersionDifferences ?? [];
+            if (attention.Count == 0 && differences.Count == 0)
+                return null;
+            var lines = new List<string>();
+            if (attention.Count > 0)
+            {
+                lines.Add("Needs a closer look:");
+                lines.AddRange(attention.Select(reason => "• " + reason.Detail));
+            }
+            if (differences.Count > 0)
+            {
+                lines.Add("For information:");
+                lines.AddRange(differences.Select(reason => "• " + reason.Detail));
+            }
+            return string.Join(Environment.NewLine, lines);
+        }
+    }
 
     [JsonIgnore]
     public string SizeDisplay => SizeBytes is long bytes ? EvidenceText.FormatSize(bytes) : "";

@@ -175,6 +175,8 @@ Both exports write only the rows the list is showing. Clear the filter box first
 
 You can export while a scan is still running. The file then holds the files read so far, and an AI pack is marked as in progress.
 
+An AI pack also says what the scan left out. `discoveryErrors` lists the folders that could not be read. `skippedEntries` lists the files and folders that were skipped on purpose, each with its `path`, its `kind` (file or folder), a `code`, a `reason` in words and, for a link, the `target` it points to. In a pack written during a scan, both lists are as they stood when the last top level folder was listed. A CSV has no place for either list. See "Why some folders and files are skipped".
+
 The CSV has these columns: `fileName`, `relativePath`, `fullPath`, `displayName`, `productName`, `publisher`, `bestVersion`, `bestVersionSource`, `bestVersionConfidence`, `versionDisagreement`, `versionNotes`, `fileVersion`, `productVersion`, `kind`, `role`, `architecture`, `isSigned`, `signer`, `downloadUrl`, `sizeBytes`, `modifiedUtc`, `readError`, `searchQueries`, `needsAttention`, `attentionReasonCodes`, `attentionReasons`, `versionDifferenceCodes`, `versionDifferences`. It leaves out the evidence list and the AI brief, so it is much smaller than the pack.
 
 ## Hand the pack to an AI
@@ -198,6 +200,7 @@ Things to know about the answers:
 - `searchQueries` are suggested searches, not facts.
 - Dates in the pack are file system dates, not release dates. No file hash is calculated.
 - Download URLs come from Mark of the Web and have anything after a `?` removed.
+- The pack is only as complete as the scan. Programs in a folder named in `discoveryErrors`, or behind an entry in `skippedEntries`, are not in it.
 
 For one program, select its row and use **Copy AI brief** instead of exporting. If the pack is too big for the tool, see "The pack is too large for an AI tool".
 
@@ -218,7 +221,7 @@ The same program can scan without opening a window, which suits a script or a sc
 
 1. Open a command prompt or PowerShell in the folder that holds `ProgramFinder.exe`.
 2. Run `ProgramFinder.exe --scan \\server\share\Software --out C:\Temp\programs.json`
-3. Progress is printed line by line. The last lines give the totals and where the pack was written.
+3. Progress is printed line by line. The last lines give the totals and where the pack was written. If folders could not be read, or files or folders were skipped on purpose, one more line says how many.
 
 `--scan` must be the first thing after the program name.
 
@@ -260,6 +263,8 @@ These are zip files. The app opens the zip and reads only the manifest inside, w
 ### What is not read
 
 No file hash is calculated. Nothing inside a setup program is unpacked, so a version that exists only inside the payload is not seen. Files of other types are ignored.
+
+An online-only file is never opened, so a scan does not download anything. It is counted and listed instead. See "Why some folders and files are skipped".
 
 ## Where a version can come from and how one is chosen
 keywords: evidence, source, score, best version, pick, strongest
@@ -334,7 +339,7 @@ keywords: read-error, no-version, placeholder-version, low-confidence, conflicti
 
 Each of these puts a program in the flagged count. The code appears in the AI pack and the CSV, and you can type it in the filter box.
 
-- `read-error`: reading the file failed or stopped part way, so details may be missing. **Notes** shows `Could not read all of the file`. The error text is on the read error line in the detail pane.
+- `read-error`: reading the file failed or stopped part way, so details may be missing. **Notes** shows `Could not read all of the file`. The error text is on the read error line in the detail pane. A file that could not be opened at all is flagged this way too, and so is a file that became online-only between being listed and being read.
 - `no-version`: no version was found in the file's details, its name or its folders. **Notes** shows `No version found`.
 - `placeholder-version`: the only version found is `1.0.0.0`, `0.0.0.0`, `0.0.0.1` or `1.0.0.1`, which build tools write by default. **Notes** shows `Placeholder version` and the value.
 - `low-confidence`: the file has no usable version of its own, and the version shown is a guess. **Notes** shows where the guess came from: `Guessed from folder name`, `Guessed from file name number`, `Guessed from product name` or `Guessed from original file name`. When the file's details hold something that is not a version number, it shows `Metadata is not a version number`.
@@ -393,7 +398,7 @@ While a scan runs in the window, the app keeps a copy of its progress on this PC
 The copy is two files in the `resume` folder of the data folder:
 
 - `programs.jsonl`: one line for every file that has been read. Each line is written to disk as soon as that file is done.
-- `state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed, which folders are finished, the folders that could not be read, and the elapsed time.
+- `state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, and the elapsed time.
 
 When you resume:
 
@@ -401,6 +406,7 @@ When you resume:
 - A top level folder that was listed but not finished is read from the saved list of its files.
 - A top level folder that had not been listed yet, or that is new, is listed fresh.
 - A file that is already saved is never read twice.
+- Folders that could not be read and entries skipped on purpose in the earlier part of the scan are kept. A skipped entry that is met again is counted once.
 
 Because of this, a file added to a folder after that folder was listed is not picked up by a resume. Run a new scan to see it.
 
@@ -422,14 +428,18 @@ From top to bottom, the lines under the tick boxes are:
 3. `Scanning now:` and the folder being worked on. A long path has its middle replaced by `…`. In step 2 several files are read at once, all inside one top level folder, and the line shows the folder of the file that finished most recently.
 4. Detail for the top level folder being worked on. In step 1: its name, its place in the list, and the subfolders and files found in it so far. In step 2: how many subfolders it has and how many of its files have been read.
 5. `Totals so far:` during step 1 and `Totals:` after it: subfolders and files of each type.
-6. Folders that could not be read, for example `3 folders could not be read so far`, or `No folders have been unreadable so far`.
+6. What has been left out. First the folders that could not be read, for example `3 folders could not be read so far`, or `No folders have been unreadable so far`. Once something has been skipped on purpose its count follows on the same line: `3 folders could not be read so far · 2 files or folders skipped on purpose so far`.
 7. `Elapsed` and the working time, the scan date, and the time estimate. While paused, the word **Paused**.
 
 The bar fills its first half as top level folders are listed and its second half as files are read. Before the top level folders have been counted it only moves from side to side.
 
 When the folder you chose holds files but no folders, line 1 says so and line 2 shows only the step and the file count.
 
-A top level folder that could not be opened counts as finished and as unreadable. At the end of the scan the unreadable count equals the number in the yellow banner and in `last-scan.log`.
+A top level folder that could not be opened counts as finished and as unreadable. At the end of the scan the unreadable count equals the number in the yellow banner and in `last-scan.log`, and so does the skipped count.
+
+A junction or symbolic link directly inside the folder you chose is not a top level folder. It is counted as skipped instead.
+
+When the scan has ended, line 6 stays without the words `so far`. It is also shown for a saved scan or a scan file you load, and it is empty when nothing was left out. See "Why some folders cannot be read" and "Why some folders and files are skipped" for the two kinds.
 
 ## How the time estimate is worked out
 keywords: remaining, eta, estimate, how long, minutes
@@ -463,6 +473,8 @@ The usual causes are a folder your account has no permission to open, a system f
 The count also includes a file or folder whose basic details Windows would not give, even though the line calls them all folders.
 
 Nothing inside an unreadable folder is in the list. The scan is still useful, but it is not complete. See "A banner says folders could not be read".
+
+A folder the app chose not to enter, such as a link to another folder, is not an error and is counted separately. See "Why some folders and files are skipped".
 
 ## Why a file shows as unsigned when Windows trusts it
 keywords: catalog, signed no, windows files, system32, unsigned
@@ -558,17 +570,47 @@ A scan cannot be resumed when:
 **File** > **Resume unfinished scan** is greyed out whenever there is nothing to resume.
 
 ## Why some folders and files are skipped
-keywords: skipped, not listed, junction, symlink, shortcut, recycle bin, node_modules
+keywords: skipped, not listed, left out, junction, symlink, symbolic link, shortcut, recycle bin, node_modules, online-only, cloud, onedrive, offline, placeholder, dfs, deduplicated, mounted drive, alias, reparse
 
-Some things are left out on purpose and are not counted as unreadable.
+Some things are left out on purpose. Nothing the app finds and leaves out goes unrecorded: it is either one of the two kinds below that are never looked at, or it is counted and listed with a reason.
 
-- Anything Windows marks as a link to somewhere else is skipped, whether it is a folder or a file. Windows calls these reparse points. Junctions and symbolic links are the usual ones. This stops the scan looping or wandering onto another drive.
+### Never looked at, and not counted
+
 - Folders with these names are not opened: `$Recycle.Bin`, `System Volume Information`, `node_modules`, `.git`, `.svn`, `@Recycle`, `#recycle`. They hold deleted files, system data or developer working files.
 - Files whose ending is not one of the ticked types.
 
-A program that is only reachable through a link, or that sits in one of those folders, will not be in the list. Scan the real folder directly if you need it.
+### Skipped, counted and listed with a reason
 
-This is a known limitation: some storage systems mark ordinary files as reparse points too, for example files in a cloud-synced folder that are not stored on the PC. Those files are skipped without a message. If a folder you know holds programs comes back empty and is not counted as unreadable, this is a likely cause.
+Each entry has one of these codes.
+
+- `online-only`: a file whose contents are not stored where it is listed. Examples are a OneDrive file that is kept online only, and a file an archiving system has moved off the share. Opening it would download it, so the app does not open it. Windows marks these files as offline or as recalled when read, and that mark is what the app checks.
+- `app-alias`: an app execution alias, a small pointer Windows keeps in a user's WindowsApps folder to start a Store app. It holds no program to read.
+- `folder-link`: a junction or a symbolic link to another folder. Links are not followed, because one can loop or lead outside the folder you chose. The entry says where the link points when Windows gives that.
+- `folder-repeat`: a folder that is the same place as the scan folder, as a folder it sits inside, or as a folder already entered in this scan. Only the folders that are entered once can be reported this way: DFS folders, drives mounted in a folder, and marked folders whose kind Windows would not give. It is also used when more than 8 such folders sit inside one another and Windows cannot say which folder each one is, which looks like a loop.
+
+The window shows how many were skipped, in the yellow banner and on line 6 of the progress display. The names and reasons are in `last-scan.log` and in the `skippedEntries` field of an AI pack. See "A banner says files or folders were skipped on purpose".
+
+### Marked by Windows but read like anything else
+
+Windows marks some files and folders as special without their being links. Windows calls the mark a reparse point. These are read:
+
+- A deduplicated file on a file server that saves space by storing repeated data once.
+- A cloud file that is kept on this PC.
+- A symbolic link to a file. The file it points to is read and listed under the link's own path, with the size and dates of the file it points to.
+- A file with a mark the app does not know. If Windows will not open it, the row is still listed, with the error, and is flagged `read-error`.
+- A DFS folder, which is a folder in a namespace such as `\\company\files` that stands for a share on some server, a drive mounted in a folder, and a marked folder whose kind Windows would not give. Each is entered once. If it leads back to a place already in the scan it is reported as `folder-repeat`.
+- Any other marked folder, such as a folder inside a cloud-synced library.
+
+The folder you choose to scan is always read, even when it is itself a link.
+
+### What this means for the list
+
+- A program that can only be reached through a junction or a symbolic link to a folder is not in the list. To scan it, choose the link, or the folder it points to, as the folder to scan.
+- An online-only program file is not in the list. To scan it, make it available on the PC first, for example with OneDrive's "Always keep on this device", then scan again.
+- A file that is listed and then becomes online-only before the app reads it is shown with the read error `Not read: this file is online-only now, and reading it would download it.`
+- After a resume, if two DFS folders in different top level folders lead to the same place and only one was listed before the scan was interrupted, the programs there can be listed under both paths.
+
+Earlier builds of Program Finder left out every file and folder that carried a reparse point, and did not count them. A scan saved or exported by one of those builds has no list of skipped entries, so an empty list in an older file does not mean nothing was skipped.
 
 ## Why a mapped drive looks empty when run as administrator
 keywords: elevated, administrator, drive letter, z:, folder not found, unc
@@ -586,6 +628,8 @@ keywords: yellow banner, access denied, unreadable, could not be read, permissio
 
 What it means: Windows refused to list some folders, or they stopped being reachable. Everything else was scanned. Programs inside those folders are missing from the list.
 
+The banner reads, for example, `2 folders could not be read.` followed by `They are listed with the reason in the export and in last-scan.log.` The export it means is the AI pack. When the scan also skipped something on purpose, the same banner says so between the two. See "A banner says files or folders were skipped on purpose".
+
 What to do:
 
 1. Find out which folders. Open `last-scan.log` in the logs folder. It lists the first 50 with the reason Windows gave. An AI pack lists all of them in its `discoveryErrors` field. The window itself shows only the count.
@@ -595,6 +639,21 @@ What to do:
 5. If those folders do not matter to you, nothing needs doing.
 
 See "You need to find the log" for where the log is.
+
+## A banner says files or folders were skipped on purpose
+keywords: yellow banner, skipped on purpose, online-only, link, junction, symbolic link, alias, repeated folder, left out
+
+What it means: the scan found files or folders and chose not to read them. Everything else was scanned. The banner reads, for example, `5 files or folders were skipped on purpose (1 online-only file, 1 app execution alias, 2 links to other folders, 1 repeated folder).` followed by `They are listed with the reason in the export and in last-scan.log.` Programs behind a skipped entry are missing from the list.
+
+What to do:
+
+1. Find out which ones. Open `last-scan.log` in the logs folder. It lists the first 200, each with its code and reason, and where a link points. An AI pack lists all of them in its `skippedEntries` field. The window itself shows only the counts.
+2. For `online-only` files: if you need them in the list, make them available on the PC first, then scan again. This downloads them, which is why the app does not do it for you.
+3. For `folder-link` entries: if the folder the link points to matters, scan that folder, or choose the link itself as the folder to scan.
+4. For `folder-repeat` entries: nothing needs doing. The same folder was already read under another path.
+5. For `app-alias` entries: nothing needs doing. There is no program file behind them.
+
+See "Why some folders and files are skipped" for what each code means, and "You need to find the log" for where the log is.
 
 ## The scan is slow on a network share
 keywords: slow, takes long, hours, speed up, faster
@@ -735,6 +794,7 @@ When a scan stops on an error the status lines read `Scan stopped.` An error the
 Yellow:
 
 - A count of folders that could not be read. See "A banner says folders could not be read".
+- A count of files or folders that were skipped on purpose, with how many of each kind. It shares one banner with the count above when a scan has both. See "A banner says files or folders were skipped on purpose".
 - `Program Finder is running as administrator.` See "Why a mapped drive looks empty when run as administrator".
 - `There is no saved scan to load.` or `There is no unfinished scan to resume.` Nothing is saved on this PC for this user.
 - `This pack was written by a newer Program Finder.` Some details in the file may not show in this version.
@@ -752,8 +812,8 @@ What to do:
 1. Check the tick boxes. Only the ticked file types are looked for.
 2. Check the folder in the box is the one you meant, and that it opens in Explorer from this account.
 3. If the app runs as administrator and the folder is on a drive letter, type the `\\server\share` path instead.
-4. Check whether the programs sit behind a link or in a skipped folder. See "Why some folders and files are skipped".
-5. Look for a yellow banner about folders that could not be read.
+4. Look for a yellow banner. It says whether folders could not be read and whether files or folders were skipped on purpose, for example links to other folders or online-only files.
+5. Check whether the programs sit in a folder that is never opened. See "Why some folders and files are skipped".
 
 ## You need to find the log
 keywords: log, logs, last-scan.log, app.log, where, support
@@ -761,7 +821,7 @@ keywords: log, logs, last-scan.log, app.log, where, support
 1. Hover over **Log folder** at the bottom right of the window. The tip shows the full path. It cannot be clicked.
 2. Open that folder in Explorer. You can paste `%LOCALAPPDATA%\ProgramFinder\logs` into Explorer's address bar.
 
-- `last-scan.log` is a summary of the most recent scan that ended: when it ran, the folder, the counts, whether it was cancelled, and the first 50 folders that could not be read.
+- `last-scan.log` is a summary of the most recent scan that ended: when it ran, the folder, the counts, whether it was cancelled, the first 50 folders that could not be read, and the first 200 files and folders that were skipped on purpose, each with its reason.
 - `app.log` collects unexpected errors with their technical detail. This is the one to send when reporting a fault.
 
 # Where things are stored
@@ -793,7 +853,7 @@ keywords: last-scan.log, app.log, log files
 
 The `logs` folder holds two files.
 
-- `last-scan.log`: a short summary of the most recent scan that finished or was cancelled, from the window or the command line. It is replaced every time. It lists at most 50 of the folders that could not be read.
+- `last-scan.log`: a short summary of the most recent scan that finished or was cancelled, from the window or the command line. It is replaced every time. It lists at most 50 of the folders that could not be read and at most 200 of the files and folders skipped on purpose. An AI pack holds all of them.
 - `app.log`: unexpected errors, added to each time one happens. It is never trimmed by the app.
 
 Neither file holds the list of programs.

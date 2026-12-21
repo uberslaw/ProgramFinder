@@ -14,6 +14,8 @@ public partial class HelpTests
 {
     private const string FlagTopic = "Reason codes that flag a program";
     private const string InfoTopic = "Reason codes shown as Info notes";
+    private const string SkipTopic = "Why some folders and files are skipped";
+    private const string SkipBannerTopic = "A banner says files or folders were skipped on purpose";
 
     private static readonly HelpLibrary Help = HelpLibrary.Load();
 
@@ -154,11 +156,76 @@ public partial class HelpTests
     public void Every_code_the_help_mentions_is_a_real_reason_code()
     {
         var all = ReasonCodes();
+        all.UnionWith(SkipReasonCodes.All);
         foreach (var (topic, inline) in Inlines(HelpInlineStyle.Literal))
         {
             if (CodeShaped().IsMatch(inline))
                 Assert.True(all.Contains(inline), $"'{topic.Title}' mentions the code '{inline}', which the app does not produce.");
         }
+    }
+
+    [Fact]
+    public void Every_reason_for_skipping_is_explained()
+    {
+        Assert.NotEmpty(SkipReasonCodes.All);
+        var bullets = CodeBullets(SkipTopic);
+        var steps = Topic(SkipBannerTopic).Blocks.Where(block => block.Kind == HelpBlockKind.Step).ToList();
+        foreach (var code in SkipReasonCodes.All)
+        {
+            Assert.True(bullets.ContainsKey(code), $"The reason '{code}' has no bullet of its own in \"{SkipTopic}\".");
+            Assert.True(bullets[code].Text.Length > code.Length + 60, $"The reason '{code}' is listed but not explained.");
+            Assert.True(
+                steps.Any(step => step.Inlines.Any(inline => inline.Style == HelpInlineStyle.Literal && inline.Text == code)),
+                $"\"{SkipBannerTopic}\" does not say what to do about '{code}'.");
+        }
+
+        foreach (var code in bullets.Keys)
+            Assert.Contains(code, SkipReasonCodes.All);
+
+        // Codes for skipped entries and codes for flagged programs are different lists in different fields.
+        foreach (var code in SkipReasonCodes.All)
+            Assert.DoesNotContain(code, ReasonCodes());
+    }
+
+    [Fact]
+    public void The_skipped_messages_in_the_help_are_the_ones_the_app_writes()
+    {
+        var entries = new List<SkippedEntry>
+        {
+            new() { Code = SkipReasonCodes.OnlineOnly },
+            new() { Code = SkipReasonCodes.AppAlias },
+            new() { Code = SkipReasonCodes.FolderLink },
+            new() { Code = SkipReasonCodes.FolderLink },
+            new() { Code = SkipReasonCodes.FolderRepeat }
+        };
+        var both = ScanProgressBoard.LeftOutBanner(2, entries)!;
+        string[] topics = ["A banner says folders could not be read", SkipBannerTopic];
+        foreach (var title in topics)
+        {
+            var sentences = Literals(Topic(title)).Where(literal => literal.EndsWith('.') && literal.Contains(' ')).ToList();
+            Assert.True(sentences.Count >= 2, $"\"{title}\" does not quote the banner.");
+            Assert.Contains(ScanProgressBoard.LeftOutListedText, sentences);
+            foreach (var sentence in sentences)
+                Assert.True(both.Contains(sentence, StringComparison.Ordinal), $"\"{title}\" quotes '{sentence}', which the banner does not say. It says: {both}");
+        }
+
+        Assert.Contains("2 folders could not be read.", Literals(Topic(topics[0])));
+        Assert.Contains(Literals(Topic(SkipBannerTopic)), literal => literal.StartsWith("5 files or folders were skipped on purpose (", StringComparison.Ordinal));
+        Assert.Contains(ScanEntryRules.BecameOnlineOnlyMessage, Literals(Topic(SkipTopic)));
+
+        // The log's limits are quoted wherever the log is described.
+        foreach (var title in new[] { SkipBannerTopic, "You need to find the log", "Logs" })
+            Assert.Matches($@"\b(first|most) {ScanLog.SkippedLinesLimit}\b", Topic(title).PlainText);
+        var log = ScanLog.Format(new ScanResult
+        {
+            DiscoveryErrors = Enumerable.Range(0, 60).Select(index => $"unreadable-{index}:").ToList(),
+            SkippedEntries = entries
+        });
+        Assert.Contains("unreadable-49:", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("unreadable-50:", log, StringComparison.Ordinal);
+        Assert.Contains("50 folders that could not be read", Topic("You need to find the log").PlainText, StringComparison.Ordinal);
+        foreach (var code in SkipReasonCodes.All)
+            Assert.Contains($"[{code}]", log, StringComparison.Ordinal);
     }
 
     public static TheoryData<string, string> NotesWording => new()
@@ -345,7 +412,9 @@ public partial class HelpTests
             ScanStatus.Totals(5, 1, 2, 3, 4, complete: false),
             ScanStatus.Totals(5, 1, 2, 3, 4, complete: true),
             ScanProgressBoard.UnreadableLine(3, running: true),
-            ScanProgressBoard.UnreadableLine(0, running: true)
+            ScanProgressBoard.UnreadableLine(0, running: true),
+            ScanProgressBoard.LeftOutLine(3, 2, running: true),
+            ScanProgressBoard.LeftOutListedText
         };
         var appCode = SourceText(Path.Combine(RepoRoot(), "src", "ProgramFinder.App"));
 
@@ -355,6 +424,12 @@ public partial class HelpTests
         Assert.Contains(ScanProgressBoard.FinishedLine(12, 40), literals);
         Assert.Contains(ScanProgressBoard.UnreadableLine(3, running: true), literals);
         Assert.Contains(ScanProgressBoard.UnreadableLine(0, running: true), literals);
+        Assert.Contains(ScanProgressBoard.LeftOutLine(3, 2, running: true), literals);
+        Assert.Equal(ScanProgressBoard.LeftOutLine(3, 2, running: true), new ScanProgressBoard().Update(
+            new ScanProgress { Phase = "Enumerating", TopLevelFolderCount = 40, UnreadableCount = 3, SkippedCount = 2 },
+            TimeSpan.FromSeconds(5),
+            paused: false).Unreadable);
+        Assert.Equal("", ScanProgressBoard.LeftOutLine(0, 0, running: false));
         foreach (var literal in literals)
         {
             Assert.True(
@@ -452,7 +527,24 @@ public partial class HelpTests
     public void Every_pack_field_the_help_names_is_in_the_pack()
     {
         var record = Sample("tool-1.2.3.exe", folder: "Kit 4.8");
-        var export = new ScanExport { RootPath = @"D:\Software", Filter = "tool", DiscoveryErrors = ["x"], Programs = [record] };
+        var export = new ScanExport
+        {
+            RootPath = @"D:\Software",
+            Filter = "tool",
+            DiscoveryErrors = ["x"],
+            SkippedEntries =
+            [
+                new SkippedEntry
+                {
+                    Path = @"D:\Software\Latest",
+                    Kind = SkippedEntry.FolderKind,
+                    Code = SkipReasonCodes.FolderLink,
+                    Reason = SkipReasonCodes.Reason(SkipReasonCodes.FolderLink),
+                    Target = @"D:\Software\v9"
+                }
+            ],
+            Programs = [record]
+        };
         var json = JsonSerializer.Serialize(export, ScanExportWriter.JsonOptions);
         var fields = JsonField().Matches(json).Select(match => match.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
         Assert.Contains("howToUseWithAi", fields);
@@ -475,11 +567,22 @@ public partial class HelpTests
         foreach (var (topic, field) in named)
             Assert.True(fields.Contains(field), $"'{topic.Title}' names the field '{field}', which is not in the pack or the CSV.");
 
-        foreach (var field in new[] { "filter", "evidence" })
+        foreach (var field in new[] { "filter", "evidence", "discoveryErrors", "skippedEntries" })
         {
             Assert.Contains(field, fields);
             Assert.Contains(Inlines(HelpInlineStyle.Literal), item => item.Text == field);
         }
+
+        // The parts of a skipped entry are named where the pack is described, and the pack's own note names the list.
+        var exportTopic = Literals(Topic("Export an AI pack or a CSV"));
+        foreach (var field in new[] { "path", "kind", "code", "reason", "target" })
+        {
+            Assert.Contains(field, fields);
+            Assert.Contains(field, exportTopic);
+        }
+        Assert.Contains("skippedEntries", ScanExport.HowToUseText, StringComparison.Ordinal);
+        foreach (var code in SkipReasonCodes.All)
+            Assert.Contains(code, ScanExport.HowToUseText, StringComparison.Ordinal);
 
         // The questions the help suggests asking an AI lean on these, and so does the pack's own note.
         Assert.Contains("needsAttention", ScanExport.HowToUseText, StringComparison.Ordinal);
@@ -522,7 +625,7 @@ public partial class HelpTests
     [Fact]
     public async Task The_skipped_folder_names_in_the_help_are_skipped()
     {
-        var topic = Topic("Why some folders and files are skipped");
+        var topic = Topic(SkipTopic);
         var bullet = topic.Blocks.Single(block => block.Text.StartsWith("Folders with these names", StringComparison.Ordinal));
         var names = bullet.Inlines.Where(inline => inline.Style == HelpInlineStyle.Literal).Select(inline => inline.Text).ToList();
         Assert.True(names.Count >= 7);
@@ -566,7 +669,12 @@ public partial class HelpTests
             ("How the time estimate is worked out", "Where it is weak"),
             ("How the saved scan and resume work", "is not picked up by a resume"),
             ("What \"needs a closer look\" means", "There is no way to clear a flag by hand"),
-            ("Why some folders and files are skipped", "skipped without a message"),
+            (SkipTopic, "Links are not followed"),
+            (SkipTopic, "through a junction or a symbolic link to a folder is not in the list"),
+            (SkipTopic, "An online-only program file is not in the list"),
+            (SkipTopic, "can be listed under both paths"),
+            (SkipBannerTopic, "The window itself shows only the counts"),
+            ("Export an AI pack or a CSV", "A CSV has no place for either list"),
             ("What the app reads from each kind of file", "No file hash is calculated")
         ];
         foreach (var (title, words) in stated)

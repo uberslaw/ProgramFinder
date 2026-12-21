@@ -12,7 +12,7 @@ public sealed class ScanProgressLines
     /// <summary>The time estimate, or words saying there is none yet.</summary>
     public string Remaining { get; init; } = "";
 
-    /// <summary>The running count of folders that could not be read.</summary>
+    /// <summary>The running counts of folders that could not be read and of files and folders skipped on purpose.</summary>
     public string Unreadable { get; init; } = "";
 }
 
@@ -50,7 +50,7 @@ public sealed class ScanProgressBoard
             Folders = FoldersLine(progress),
             CurrentFolder = CurrentFolderLine(progress),
             Remaining = _remaining,
-            Unreadable = UnreadableLine(progress.UnreadableCount, running: true)
+            Unreadable = LeftOutLine(progress.UnreadableCount, progress.SkippedCount, running: true)
         };
     }
 
@@ -134,6 +134,41 @@ public sealed class ScanProgressBoard
         var text = count == 1 ? "1 folder could not be read" : $"{count:N0} folders could not be read";
         return running ? text + " so far" : text;
     }
+
+    /// <summary>One line for everything the scan did not read: folders it could not open, then what it skipped on purpose.</summary>
+    public static string LeftOutLine(int unreadable, int skipped, bool running)
+    {
+        var first = UnreadableLine(unreadable, running);
+        var second = SkipReasonCodes.CountLine(skipped, running);
+        if (first.Length == 0 || second.Length == 0)
+            return first + second;
+        return first + " · " + second;
+    }
+
+    /// <summary>
+    /// The words for the banner at the end of a scan, or null when nothing was left out. It says how
+    /// many folders could not be read, how many entries were skipped on purpose and of which kinds,
+    /// and where the list is.
+    /// </summary>
+    public static string? LeftOutBanner(int unreadable, IReadOnlyCollection<SkippedEntry> skipped)
+    {
+        var parts = new List<string>();
+        if (unreadable > 0)
+            parts.Add(unreadable == 1 ? "1 folder could not be read." : $"{unreadable:N0} folders could not be read.");
+        if (skipped.Count > 0)
+        {
+            parts.Add(skipped.Count == 1
+                ? $"1 file or folder was skipped on purpose ({SkipReasonCodes.Summarize(skipped)})."
+                : $"{skipped.Count:N0} files or folders were skipped on purpose ({SkipReasonCodes.Summarize(skipped)}).");
+        }
+
+        if (parts.Count == 0)
+            return null;
+        parts.Add(LeftOutListedText);
+        return string.Join(" ", parts);
+    }
+
+    public const string LeftOutListedText = "They are listed with the reason in the export and in last-scan.log.";
 
     private string RemainingLine(ScanProgress progress, TimeSpan activeElapsed)
     {

@@ -2,6 +2,11 @@ namespace ProgramFinder.Core;
 
 public sealed class SoftwareFileScanner
 {
+    private readonly EntryProbe _probe;
+
+    /// <param name="probe">How attributes are read. Leave out to ask Windows.</param>
+    public SoftwareFileScanner(EntryProbe? probe = null) => _probe = probe ?? new EntryProbe();
+
     public async Task<ScanResult> ScanAsync(
         ScanRequest request,
         IProgress<ScanProgress>? progress,
@@ -31,6 +36,9 @@ public sealed class SoftwareFileScanner
         }
 
         var census = new Census { Errors = discoveryErrors };
+        var entries = new EntryGate(_probe, census.Skipped);
+        if (resume != null)
+            entries.Restore(resume.SkippedEntries);
         var status = new Status();
         var pace = new ProgressPace(progress);
         status.Phase = "Listing";
@@ -47,14 +55,14 @@ public sealed class SoftwareFileScanner
             await Task.Run(() =>
             {
                 if (resume == null)
-                    Discover(request.RootPath, extensions, discoveryErrors, census, status, pace, control, cancellationToken, checkpoint, request, started);
+                    Discover(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, checkpoint, request, started);
                 else
-                    DiscoverResume(request.RootPath, extensions, discoveryErrors, census, status, pace, control, cancellationToken, resume, checkpoint);
+                    DiscoverResume(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, resume, checkpoint);
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+            checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
             return Build(request, started, warnings, discoveryErrors, census, [], cancelled: true);
         }
 
@@ -98,7 +106,7 @@ public sealed class SoftwareFileScanner
             status.Indeterminate = false;
             status.Fraction = 1;
             Publish(pace, status, census, force: true);
-            checkpoint?.Finish(false, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+            checkpoint?.Finish(false, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
             return Build(request, started, warnings, discoveryErrors, census, [], cancelled: false);
         }
 
@@ -288,16 +296,17 @@ public sealed class SoftwareFileScanner
         status.Indeterminate = false;
         status.Fraction = 1;
         Publish(pace, status, census, force: true);
-        checkpoint?.Finish(cancelled, CensusOf(census), discoveryErrors, DateTimeOffset.Now);
+        checkpoint?.Finish(cancelled, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
 
         return Build(request, started, warnings, discoveryErrors, census, ordered, cancelled);
     }
 
-    private static void Discover(
+    private void Discover(
         string rootPath,
         HashSet<string> extensions,
         List<string> discoveryErrors,
         Census census,
+        EntryGate entries,
         Status status,
         ProgressPace pace,
         ScanControl? control,
@@ -325,7 +334,9 @@ public sealed class SoftwareFileScanner
             status.FolderCount = "";
             status.Activity = "Reading 1 file.";
             status.Phase = "Reading";
-            if (!extensions.Contains(Path.GetExtension(fullRoot)) || IsReparse(fullRoot))
+            if (!extensions.Contains(Path.GetExtension(fullRoot))
+                || !TryGetAttributes(fullRoot, discoveryErrors, out var fileAttributes)
+                || !entries.TakeFile(fullRoot, fileAttributes))
             {
                 Publish(pace, status, census, force: true);
                 return;
@@ -345,8 +356,11 @@ public sealed class SoftwareFileScanner
 
         checkpoint?.StartNew(fullRoot, request, started);
         census.RelativeRoot = fullRoot;
+        entries.Root = fullRoot;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var topLevel = new List<string>();
+        // How many linked folders lie between the scan folder and each top level folder: 0 or 1.
+        var topLevelHops = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var rootFiles = new FolderWork { Name = "files in this folder", IsRootFiles = true, Path = fullRoot };
 
         IEnumerable<string> rootEntries;
@@ -365,14 +379,15 @@ public sealed class SoftwareFileScanner
             cancellationToken.ThrowIfCancellationRequested();
             if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
                 continue;
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
 
             if ((attributes & FileAttributes.Directory) != 0)
             {
                 if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
                     continue;
+                if (!entries.TakeFolder(entry, attributes, 0, out var hops))
+                    continue;
                 topLevel.Add(entry);
+                topLevelHops[entry] = hops;
                 census.TopLevelFolderCount = topLevel.Count;
                 status.Phase = "Listing";
                 status.FolderCount = ScanStatus.FoldersFound(topLevel.Count);
@@ -383,7 +398,7 @@ public sealed class SoftwareFileScanner
                 continue;
             }
 
-            if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(entry))
+            if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes) || !seen.Add(entry))
                 continue;
             AddFile(census, rootFiles, entry);
         }
@@ -418,7 +433,7 @@ public sealed class SoftwareFileScanner
                 IsTopLevel = true,
                 Path = directory
             };
-            Walk(directory, folder, census, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count);
+            Walk(directory, topLevelHops.GetValueOrDefault(directory), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count);
             census.Folders.Add(folder);
             MarkListed(census, folder);
             SaveFolder(checkpoint, folder, census, discoveryErrors);
@@ -442,10 +457,12 @@ public sealed class SoftwareFileScanner
         }
     }
 
-    private static void Walk(
+    private void Walk(
         string rootDirectory,
+        int rootHops,
         FolderWork folder,
         Census census,
+        EntryGate entries,
         HashSet<string> seen,
         HashSet<string> extensions,
         List<string> discoveryErrors,
@@ -456,21 +473,21 @@ public sealed class SoftwareFileScanner
         int index,
         int total)
     {
-        var pending = new Stack<string>();
-        pending.Push(rootDirectory);
+        var pending = new Stack<(string Path, int Hops)>();
+        pending.Push((rootDirectory, rootHops));
         while (pending.Count > 0)
         {
             control?.Wait(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            var directory = pending.Pop();
+            var (directory, hops) = pending.Pop();
             status.CurrentFolder = directory;
             status.CurrentIsRoot = false;
             // A folder holding nothing of interest reports nothing below, so report on entering it.
             ReportWalk();
-            IEnumerable<string> entries;
+            IEnumerable<string> listing;
             try
             {
-                entries = Directory.EnumerateFileSystemEntries(directory);
+                listing = Directory.EnumerateFileSystemEntries(directory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -478,27 +495,31 @@ public sealed class SoftwareFileScanner
                 continue;
             }
 
-            foreach (var entry in entries)
+            foreach (var entry in listing)
             {
                 control?.Wait(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
-                    continue;
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
                     continue;
 
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
                         continue;
+                    if (!entries.TakeFolder(entry, attributes, hops, out var entryHops))
+                    {
+                        ReportWalk();
+                        continue;
+                    }
+
                     folder.Subfolders++;
                     census.SubfolderCount++;
-                    pending.Push(entry);
+                    pending.Push((entry, entryHops));
                     ReportWalk();
                     continue;
                 }
 
-                if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(entry))
+                if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes) || !seen.Add(entry))
                     continue;
                 AddFile(census, folder, entry);
                 ReportWalk();
@@ -522,11 +543,12 @@ public sealed class SoftwareFileScanner
         }
     }
 
-    private static void DiscoverResume(
+    private void DiscoverResume(
         string rootPath,
         HashSet<string> extensions,
         List<string> discoveryErrors,
         Census census,
+        EntryGate entries,
         Status status,
         ProgressPace pace,
         ScanControl? control,
@@ -559,7 +581,9 @@ public sealed class SoftwareFileScanner
             status.FolderCount = "";
             status.Activity = "Reading 1 file.";
             status.Phase = "Reading";
-            if (!extensions.Contains(Path.GetExtension(fullRoot)) || IsReparse(fullRoot))
+            if (!extensions.Contains(Path.GetExtension(fullRoot))
+                || !TryGetAttributes(fullRoot, discoveryErrors, out var fileAttributes)
+                || !entries.TakeFile(fullRoot, fileAttributes))
             {
                 Publish(pace, status, census, force: true);
                 return;
@@ -578,6 +602,7 @@ public sealed class SoftwareFileScanner
             throw new DirectoryNotFoundException($"Folder not found: {fullRoot}");
 
         census.RelativeRoot = fullRoot;
+        entries.Root = fullRoot;
         status.CurrentFolder = fullRoot;
         status.CurrentIsRoot = true;
         status.Phase = "Listing";
@@ -610,6 +635,7 @@ public sealed class SoftwareFileScanner
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pendingWalk = new List<string>();
+        var pendingHops = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var restored = new List<FolderWork>();
         var seenTop = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var finishedEarlier = 0;
@@ -643,16 +669,18 @@ public sealed class SoftwareFileScanner
             cancellationToken.ThrowIfCancellationRequested();
             if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
                 continue;
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
 
             if ((attributes & FileAttributes.Directory) != 0)
             {
                 if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
                     continue;
+                // Asked for every folder, finished ones too, so the same ones are left out as the first time.
+                if (!entries.TakeFolder(entry, attributes, 0, out var hops))
+                    continue;
                 var full = Normalize(entry);
                 if (!seenTop.Add(full))
                     continue;
+                pendingHops[full] = hops;
                 if (completed.Contains(full))
                 {
                     finishedEarlier++;
@@ -668,7 +696,7 @@ public sealed class SoftwareFileScanner
 
             if (!enumerateRootFiles || rootFiles == null)
                 continue;
-            if (!extensions.Contains(Path.GetExtension(entry)) || !seen.Add(Normalize(entry)))
+            if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes) || !seen.Add(Normalize(entry)))
                 continue;
             AddFile(census, rootFiles, entry);
         }
@@ -726,7 +754,7 @@ public sealed class SoftwareFileScanner
                 IsTopLevel = true,
                 Path = item.WalkPath!
             };
-            Walk(item.WalkPath!, folder, census, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count);
+            Walk(item.WalkPath!, pendingHops.GetValueOrDefault(item.WalkPath!), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count);
             census.Folders.Add(folder);
             MarkListed(census, folder);
             SaveFolder(checkpoint, folder, census, discoveryErrors);
@@ -785,7 +813,7 @@ public sealed class SoftwareFileScanner
             Msp = folder.Msp,
             Packages = folder.Packages,
             Files = folder.Files.ToList()
-        }, CensusOf(census), discoveryErrors);
+        }, CensusOf(census), discoveryErrors, census.Skipped);
     }
 
     private static ScanCensus CensusOf(Census census) => new()
@@ -831,6 +859,7 @@ public sealed class SoftwareFileScanner
         status.TopLevelListed = census.TopLevelListed;
         status.TopLevelFinished = census.TopLevelFinished;
         status.Unreadable = census.Errors.Count;
+        status.Skipped = census.Skipped.Count;
     }
 
     /// <summary>
@@ -893,11 +922,11 @@ public sealed class SoftwareFileScanner
         }
     }
 
-    private static bool TryGetAttributes(string path, List<string> discoveryErrors, out FileAttributes attributes)
+    private bool TryGetAttributes(string path, List<string> discoveryErrors, out FileAttributes attributes)
     {
         try
         {
-            attributes = File.GetAttributes(path);
+            attributes = _probe.Attributes(path);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -908,10 +937,13 @@ public sealed class SoftwareFileScanner
         }
     }
 
-    private static ProgramRecord ReadSafe(string path, string relativeRoot, bool readSignatures)
+    private ProgramRecord ReadSafe(string path, string relativeRoot, bool readSignatures)
     {
         try
         {
+            // The file was listed earlier, perhaps in an earlier session, and may have gone online-only since.
+            if (ScanEntryRules.IsOnlineOnly(_probe.Attributes(path)))
+                return FileMetadataReader.Failed(path, relativeRoot, ScanEntryRules.BecameOnlineOnlyMessage);
             return FileMetadataReader.Read(path, relativeRoot, readSignatures);
         }
         catch (OperationCanceledException)
@@ -943,6 +975,7 @@ public sealed class SoftwareFileScanner
             Extensions = request.ResolvedExtensions().OrderBy(extension => extension, StringComparer.OrdinalIgnoreCase).ToList(),
             Warnings = warnings,
             DiscoveryErrors = discoveryErrors,
+            SkippedEntries = census.Skipped,
             CensusKnown = census.Known,
             TopLevelFolderCount = census.TopLevelFolderCount,
             TopLevelFoldersFinished = census.TopLevelFinished,
@@ -962,17 +995,6 @@ public sealed class SoftwareFileScanner
             || extension.Equals(".msp", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsReparse(string path)
-    {
-        try
-        {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
 
     private static bool IsCancellation(Exception exception)
     {
@@ -998,7 +1020,126 @@ public sealed class SoftwareFileScanner
         public int Msp;
         public int Packages;
         public List<string> Errors = [];
+        public List<SkippedEntry> Skipped { get; } = [];
         public List<FolderWork> Folders { get; } = [];
+    }
+
+    /// <summary>
+    /// Decides whether a listed file is read and a listed folder is entered, and records each one
+    /// that is left out, so nothing is dropped without a trace.
+    /// </summary>
+    private sealed class EntryGate
+    {
+        /// <summary>How many linked folders in a row are entered when Windows cannot say which folder each one is.</summary>
+        private const int MaxUnidentifiedHops = 8;
+
+        private readonly EntryProbe _probe;
+        private readonly List<SkippedEntry> _skipped;
+        private readonly HashSet<string> _skippedPaths = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _entered = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string?> _identities = new(StringComparer.OrdinalIgnoreCase);
+
+        public EntryGate(EntryProbe probe, List<SkippedEntry> skipped)
+        {
+            _probe = probe;
+            _skipped = skipped;
+        }
+
+        /// <summary>The scan folder. Folders above it are not looked at.</summary>
+        public string Root { get; set; } = "";
+
+        /// <summary>A resumed scan starts with what the earlier session left out. Anything found again is not added twice.</summary>
+        public void Restore(IEnumerable<SkippedEntry> earlier)
+        {
+            foreach (var entry in earlier)
+            {
+                if (entry != null && !string.IsNullOrWhiteSpace(entry.Path) && _skippedPaths.Add(Normalize(entry.Path)))
+                    _skipped.Add(entry);
+            }
+        }
+
+        public bool TakeFile(string path, FileAttributes attributes)
+        {
+            var tag = (attributes & FileAttributes.ReparsePoint) != 0 ? _probe.ReparseTag(path) : 0;
+            var code = ScanEntryRules.SkipCodeForFile(attributes, tag);
+            if (code == null)
+                return true;
+            Skip(path, SkippedEntry.FileKind, code);
+            return false;
+        }
+
+        /// <param name="hops">Linked folders between the scan folder and this one that Windows could not identify.</param>
+        public bool TakeFolder(string path, FileAttributes attributes, int hops, out int nextHops)
+        {
+            nextHops = hops;
+            if ((attributes & FileAttributes.ReparsePoint) == 0)
+                return true;
+            var tag = _probe.ReparseTag(path);
+            var target = ReparseTags.IsLink(tag) || tag == 0 ? _probe.LinkTarget(path) : null;
+            switch (ScanEntryRules.ForFolder(attributes, tag, target))
+            {
+                case FolderRule.Walk:
+                    return true;
+                case FolderRule.SkipLink:
+                    Skip(path, SkippedEntry.FolderKind, SkipReasonCodes.FolderLink, target);
+                    return false;
+            }
+
+            var identity = _probe.FolderIdentity(path);
+            if (identity == null)
+            {
+                if (hops >= MaxUnidentifiedHops)
+                {
+                    Skip(path, SkippedEntry.FolderKind, SkipReasonCodes.FolderRepeat, target, SkipReasonCodes.TooManyLinkedFoldersReason);
+                    return false;
+                }
+
+                nextHops = hops + 1;
+                return true;
+            }
+
+            if (IsFolderAbove(path, identity) || !_entered.Add(identity))
+            {
+                Skip(path, SkippedEntry.FolderKind, SkipReasonCodes.FolderRepeat, target);
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>True when the folder is the same place as the scan folder or a folder between the two: a loop.</summary>
+        private bool IsFolderAbove(string path, string identity)
+        {
+            var root = Normalize(Root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var above = Path.GetDirectoryName(Normalize(path));
+            while (!string.IsNullOrEmpty(above))
+            {
+                if (!_identities.TryGetValue(above, out var known))
+                    _identities[above] = known = _probe.FolderIdentity(above);
+                if (known == identity)
+                    return true;
+                var trimmed = above.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (trimmed.Length <= root.Length)
+                    return false;
+                above = Path.GetDirectoryName(above);
+            }
+
+            return false;
+        }
+
+        private void Skip(string path, string kind, string code, string? target = null, string? reason = null)
+        {
+            if (!_skippedPaths.Add(Normalize(path)))
+                return;
+            _skipped.Add(new SkippedEntry
+            {
+                Path = path,
+                Kind = kind,
+                Code = code,
+                Reason = reason ?? SkipReasonCodes.Reason(code),
+                Target = string.IsNullOrWhiteSpace(target) ? null : target
+            });
+        }
     }
 
     private sealed class FolderWork
@@ -1040,6 +1181,7 @@ public sealed class SoftwareFileScanner
         public int TopLevelListed;
         public int TopLevelFinished;
         public int Unreadable;
+        public int Skipped;
         public string CurrentFolder = "";
         public bool CurrentIsRoot;
 
@@ -1079,7 +1221,8 @@ public sealed class SoftwareFileScanner
                 TopLevelFoldersFinished = TopLevelFinished,
                 CurrentFolderPath = CurrentFolder,
                 CurrentFolderIsRoot = CurrentIsRoot,
-                UnreadableCount = Unreadable
+                UnreadableCount = Unreadable,
+                SkippedCount = Skipped
             };
         }
     }

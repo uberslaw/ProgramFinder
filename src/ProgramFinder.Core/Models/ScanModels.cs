@@ -59,6 +59,8 @@ public sealed class ScanProgress
     public bool CurrentFolderIsRoot { get; init; }
     /// <summary>Folders that could not be read so far. It ends equal to the number of discovery errors.</summary>
     public int UnreadableCount { get; init; }
+    /// <summary>Files and folders left out on purpose so far. It ends equal to the number of skipped entries.</summary>
+    public int SkippedCount { get; init; }
 }
 
 public sealed class ScanResult
@@ -71,6 +73,8 @@ public sealed class ScanResult
     public List<string> Extensions { get; init; } = [];
     public List<string> Warnings { get; init; } = [];
     public List<string> DiscoveryErrors { get; init; } = [];
+    /// <summary>Files and folders that were found and left out on purpose, each with the reason.</summary>
+    public List<SkippedEntry> SkippedEntries { get; init; } = [];
     public bool CensusKnown { get; init; }
     public int TopLevelFolderCount { get; init; }
     /// <summary>Top level folders with nothing left to do when the scan ended.</summary>
@@ -96,6 +100,10 @@ public sealed class ScanExport
         "versionDifferences lists sources that differ from the chosen version, for information only: a folder name, a file name, a product name, " +
         "FileVersion against ProductVersion, or the numeric PE version. Those usually differ by design and do not set needsAttention, " +
         "but file-name-differs can reveal a renamed or mislabelled installer. " +
+        "discoveryErrors lists folders that could not be read. skippedEntries lists files and folders that were found and left out on purpose, " +
+        "each with a path, a kind, a code and a reason: online-only (reading the file would download it), app-alias, " +
+        "folder-link (a junction or symbolic link that was not followed), or folder-repeat (the same folder reached a second time). " +
+        "Programs behind either list are not in this pack. " +
         "File system dates are not release dates. A file hash was not calculated. Download URLs come from Mark of the Web and have had query strings removed.";
 
     public static string CurrentToolVersion { get; } =
@@ -113,6 +121,11 @@ public sealed class ScanExport
     public List<string> Extensions { get; set; } = [];
     public List<string> Warnings { get; set; } = [];
     public List<string> DiscoveryErrors { get; set; } = [];
+    /// <summary>
+    /// Files and folders that were found and left out on purpose. Packs written before this existed
+    /// omit the field and load with an empty list.
+    /// </summary>
+    public List<SkippedEntry> SkippedEntries { get; set; } = [];
     public bool CensusKnown { get; set; }
     public int TopLevelFolderCount { get; set; }
     public int SubfolderCount { get; set; }
@@ -149,6 +162,7 @@ public sealed class ScanResume
     public int PackageCount { get; init; }
     public DateTimeOffset? StartedAt { get; init; }
     public IReadOnlyList<string> DiscoveryErrors { get; init; } = [];
+    public IReadOnlyList<SkippedEntry> SkippedEntries { get; init; } = [];
 }
 
 public sealed class ScanResumeFolder

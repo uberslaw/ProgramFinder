@@ -44,9 +44,11 @@ internal static class PeMetadata
 
     private static PeHeader ReadHeader(string path)
     {
+        // Opening is outside the guard below. A file that cannot be opened at all is then reported
+        // as a read error, instead of looking like a file that simply carries no version.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             Span<byte> dos = stackalloc byte[64];
             if (stream.Read(dos) < 64 || dos[0] != 0x4D || dos[1] != 0x5A)
                 return PeHeader.Unknown;

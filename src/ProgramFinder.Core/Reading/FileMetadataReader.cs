@@ -112,6 +112,14 @@ public static class FileMetadataReader
     private static void Stat(ProgramRecord record)
     {
         var info = new FileInfo(record.FullPath);
+        // A link to a file has no size of its own. The file it points to is the one that gets read.
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0
+            && info.LinkTarget != null
+            && info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+        {
+            info = target;
+        }
+
         record.SizeBytes = info.Length;
         record.ModifiedUtc = new DateTimeOffset(info.LastWriteTimeUtc);
         record.CreatedUtc = new DateTimeOffset(info.CreationTimeUtc);

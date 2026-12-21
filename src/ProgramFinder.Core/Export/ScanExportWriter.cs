@@ -45,6 +45,8 @@ public static class ScanExportWriter
         export.Extensions ??= [];
         export.Warnings ??= [];
         export.DiscoveryErrors ??= [];
+        export.SkippedEntries ??= [];
+        export.SkippedEntries.RemoveAll(entry => entry == null);
         // Packs written before reasons existed are assessed again here, from the values they carry.
         DateTimeOffset? scannedAt = export.FinishedAt == default ? null : export.FinishedAt;
         foreach (var program in export.Programs)

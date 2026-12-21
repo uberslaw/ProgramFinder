@@ -54,6 +54,7 @@ public sealed class ScanCheckpointState
     public List<ScanCheckpointFolder> Folders { get; set; } = [];
     public List<string> Warnings { get; set; } = [];
     public List<string> DiscoveryErrors { get; set; } = [];
+    public List<SkippedEntry> SkippedEntries { get; set; } = [];
     public int SavedFileCount { get; set; }
 }
 
@@ -116,6 +117,8 @@ public sealed class ScanCheckpoint : IDisposable
             state.Extensions ??= [];
             state.Warnings ??= [];
             state.DiscoveryErrors ??= [];
+            state.SkippedEntries ??= [];
+            state.SkippedEntries.RemoveAll(entry => entry == null);
             return state;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -195,7 +198,8 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
-    public void FolderEnumerated(ScanCheckpointFolder folder, ScanCensus census, IReadOnlyList<string> discoveryErrors)
+    /// <param name="skipped">Everything left out on purpose so far. Leave out to keep what is saved.</param>
+    public void FolderEnumerated(ScanCheckpointFolder folder, ScanCensus census, IReadOnlyList<string> discoveryErrors, IReadOnlyList<SkippedEntry>? skipped = null)
     {
         lock (_gate)
         {
@@ -211,6 +215,8 @@ public sealed class ScanCheckpoint : IDisposable
                 _state.Folders.Add(folder);
             ApplyCensus(census);
             _state.DiscoveryErrors = discoveryErrors.ToList();
+            if (skipped != null)
+                _state.SkippedEntries = skipped.ToList();
             WriteStateAtomic();
             _pendingStateFiles = 0;
         }
@@ -241,7 +247,8 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
-    public void Finish(bool cancelled, ScanCensus census, IReadOnlyList<string> discoveryErrors, DateTimeOffset finishedAt)
+    /// <param name="skipped">Everything left out on purpose. Leave out to keep what is saved.</param>
+    public void Finish(bool cancelled, ScanCensus census, IReadOnlyList<string> discoveryErrors, DateTimeOffset finishedAt, IReadOnlyList<SkippedEntry>? skipped = null)
     {
         lock (_gate)
         {
@@ -252,6 +259,8 @@ public sealed class ScanCheckpoint : IDisposable
             _state.FinishedAt = finishedAt;
             ApplyCensus(census);
             _state.DiscoveryErrors = discoveryErrors.ToList();
+            if (skipped != null)
+                _state.SkippedEntries = skipped.ToList();
             _writer?.Flush();
             _programs?.Flush(flushToDisk: true);
             WriteStateAtomic();
@@ -281,6 +290,20 @@ public sealed class ScanCheckpoint : IDisposable
             _programs?.Flush(flushToDisk: true);
             WriteStateAtomic();
             _pendingStateFiles = 0;
+        }
+    }
+
+    /// <summary>
+    /// The folders that could not be read and the entries skipped on purpose, as last saved. During a
+    /// scan that is as of the last top level folder listed.
+    /// </summary>
+    public (List<string> DiscoveryErrors, List<SkippedEntry> SkippedEntries) LeftOutSoFar()
+    {
+        lock (_gate)
+        {
+            return _state == null
+                ? ([], [])
+                : (_state.DiscoveryErrors.ToList(), _state.SkippedEntries.ToList());
         }
     }
 
@@ -325,7 +348,8 @@ public sealed class ScanCheckpoint : IDisposable
                 MspCount = _state.MspCount,
                 PackageCount = _state.PackageCount,
                 StartedAt = _state.StartedAt == default ? null : _state.StartedAt,
-                DiscoveryErrors = _state.DiscoveryErrors.ToList()
+                DiscoveryErrors = _state.DiscoveryErrors.ToList(),
+                SkippedEntries = _state.SkippedEntries.ToList()
             };
         }
     }

@@ -176,7 +176,7 @@ public partial class MainWindow : Window
                 result.Warnings.Add(settingsWarning);
             ScanLog.TryWrite(result);
             _model.Complete(result);
-            if (!string.IsNullOrWhiteSpace(settingsWarning) && result.DiscoveryErrors.Count == 0)
+            if (!string.IsNullOrWhiteSpace(settingsWarning) && result.DiscoveryErrors.Count == 0 && result.SkippedEntries.Count == 0)
                 _model.ShowBanner("warning", settingsWarning);
         }
         catch (Exception ex) when (ex is ArgumentException or DirectoryNotFoundException or IOException or InvalidOperationException)
@@ -409,7 +409,7 @@ public partial class MainWindow : Window
         try
         {
             Flush();
-            var export = _model.BuildExport();
+            var export = _model.BuildExport(_checkpoint?.LeftOutSoFar());
             if (export.Programs.Count == 0)
             {
                 _model.ShowBanner("error", "Nothing matches the filter, so there is nothing to export.");

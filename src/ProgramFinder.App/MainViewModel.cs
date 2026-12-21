@@ -400,10 +400,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ShowProgress = false;
         ShowStatus = true;
         ProgressValue = 100;
-        if (result.DiscoveryErrors.Count > 0)
-        {
-            ShowBanner("warning", $"{result.DiscoveryErrors.Count:N0} folders could not be read. They are included in the export and in last-scan.log.");
-        }
+        var leftOut = ScanProgressBoard.LeftOutBanner(result.DiscoveryErrors.Count, result.SkippedEntries);
+        if (leftOut != null)
+            ShowBanner("warning", leftOut);
 
         if (result.CensusKnown)
         {
@@ -420,7 +419,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ScanLine = finished.Length == 0 ? ended : $"{ended} {finished}.";
         CurrentFolderLine = "";
         RemainingLabel = "";
-        UnreadableLine = ScanProgressBoard.UnreadableLine(result.DiscoveryErrors.Count, running: false);
+        UnreadableLine = ScanProgressBoard.LeftOutLine(result.DiscoveryErrors.Count, result.SkippedEntries.Count, running: false);
         ActivityLine = result.Cancelled
             ? $"{Records.Count:N0} files were read."
             : Records.Count == 0
@@ -440,7 +439,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ScanLine = "Scan stopped.";
         CurrentFolderLine = "";
         RemainingLabel = "";
-        UnreadableLine = ScanProgressBoard.UnreadableLine(_lastProgress?.UnreadableCount ?? 0, running: false);
+        UnreadableLine = ScanProgressBoard.LeftOutLine(_lastProgress?.UnreadableCount ?? 0, _lastProgress?.SkippedCount ?? 0, running: false);
         ProgressMessage = "Scan stopped.";
         ShowBanner("error", message);
         UpdateSummary();
@@ -469,6 +468,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Extensions = export.Extensions,
             Warnings = export.Warnings,
             DiscoveryErrors = export.DiscoveryErrors,
+            SkippedEntries = export.SkippedEntries,
             CensusKnown = export.CensusKnown,
             TopLevelFolderCount = export.TopLevelFolderCount,
             SubfolderCount = export.SubfolderCount,
@@ -512,6 +512,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Extensions = later.Extensions,
             Warnings = later.Warnings,
             DiscoveryErrors = later.DiscoveryErrors,
+            SkippedEntries = later.SkippedEntries,
             Programs = later.Programs
         };
         ShowRememberedScan(later);
@@ -543,7 +544,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ReplaceRecords(records);
     }
 
-    public ScanExport BuildExport()
+    /// <param name="liveLeftOut">
+    /// During a scan, the folders that could not be read and the entries skipped so far. The lists of
+    /// the scan shown before this one are never used for a scan that is still running.
+    /// </param>
+    public ScanExport BuildExport((List<string> DiscoveryErrors, List<SkippedEntry> SkippedEntries)? liveLeftOut = null)
     {
         var visible = VisiblePrograms();
         var result = _result;
@@ -564,7 +569,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ReadSignatures = inProgress ? _liveReadSignatures : (result?.ReadSignatures ?? ReadSignatures),
             Extensions = inProgress ? _liveExtensions.ToList() : (result?.Extensions?.ToList() ?? []),
             Warnings = warnings,
-            DiscoveryErrors = result?.DiscoveryErrors?.ToList() ?? [],
+            DiscoveryErrors = inProgress ? (liveLeftOut?.DiscoveryErrors ?? []) : (result?.DiscoveryErrors?.ToList() ?? []),
+            SkippedEntries = inProgress ? (liveLeftOut?.SkippedEntries ?? []) : (result?.SkippedEntries?.ToList() ?? []),
             CensusKnown = inProgress ? _liveCensusKnown : (result?.CensusKnown ?? false),
             TopLevelFolderCount = inProgress ? _liveTopLevelFolderCount : (result?.TopLevelFolderCount ?? 0),
             SubfolderCount = inProgress ? _liveSubfolderCount : (result?.SubfolderCount ?? 0),
@@ -605,7 +611,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ScanLine = savedFinished.Length == 0 ? "Loaded scan" : $"Loaded an unfinished scan. {savedFinished}.";
         CurrentFolderLine = "";
         RemainingLabel = "";
-        UnreadableLine = "";
+        UnreadableLine = ScanProgressBoard.LeftOutLine(state.DiscoveryErrors.Count, state.SkippedEntries.Count, running: false);
         ActivityLine = state.Complete
             ? $"{Records.Count:N0} programs loaded. Use the filter to search this list."
             : $"{Records.Count:N0} files loaded from an unfinished scan. Resume it from the File menu to continue.";
@@ -664,7 +670,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ScanLine = alreadyFinished.Length == 0 ? "Resumed scan" : alreadyFinished + " in the saved scan";
         CurrentFolderLine = "";
         RemainingLabel = ScanProgressBoard.EstimatingText;
-        UnreadableLine = ScanProgressBoard.UnreadableLine(state.DiscoveryErrors.Count, running: true);
+        UnreadableLine = ScanProgressBoard.LeftOutLine(state.DiscoveryErrors.Count, state.SkippedEntries.Count, running: true);
         ActivityLine = $"{Records.Count:N0} files already saved. Continuing the scan.";
         ProgressMessage = ActivityLine;
         ScanDateLabel = "Scan date " + _scanOrigin.Value.ToLocalTime().ToString("dd/MM/yy");
@@ -702,7 +708,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _lastProgress = null;
         CurrentFolderLine = "";
         RemainingLabel = "";
-        UnreadableLine = "";
+        UnreadableLine = ScanProgressBoard.LeftOutLine(export.DiscoveryErrors.Count, export.SkippedEntries.Count, running: false);
         if (export.StartedAt != default)
         {
             ScanDateLabel = "Scan date " + export.StartedAt.ToLocalTime().ToString("dd/MM/yy");
@@ -786,6 +792,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Extensions = state.Extensions.ToList(),
             Warnings = state.Warnings.ToList(),
             DiscoveryErrors = state.DiscoveryErrors.ToList(),
+            SkippedEntries = state.SkippedEntries.ToList(),
             CensusKnown = state.CensusKnown,
             TopLevelFolderCount = state.TopLevelFolderCount,
             SubfolderCount = state.SubfolderCount,

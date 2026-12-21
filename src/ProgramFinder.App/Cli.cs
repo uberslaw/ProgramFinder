@@ -111,6 +111,7 @@ internal static class Cli
                 Extensions = result.Extensions,
                 Warnings = result.Warnings,
                 DiscoveryErrors = result.DiscoveryErrors,
+                SkippedEntries = result.SkippedEntries,
                 CensusKnown = result.CensusKnown,
                 TopLevelFolderCount = result.TopLevelFolderCount,
                 SubfolderCount = result.SubfolderCount,
@@ -141,8 +142,9 @@ internal static class Cli
                 WriteLine(ScanStatus.Totals(result.SubfolderCount, result.MsiCount, result.ExeCount, result.MspCount, result.PackageCount, complete: true));
             }
             WriteLine($"Wrote {export.ProgramCount} programs to {Path.GetFullPath(outPath)}");
-            if (result.DiscoveryErrors.Count > 0)
-                WriteLine($"{result.DiscoveryErrors.Count} folders could not be read. They are listed in the pack.");
+            var leftOut = ScanProgressBoard.LeftOutBanner(result.DiscoveryErrors.Count, result.SkippedEntries);
+            if (leftOut != null)
+                WriteLine(leftOut);
             if (result.Cancelled)
                 return 3;
             return 0;

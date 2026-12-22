@@ -186,6 +186,7 @@
                               IsSynchronizedWithCurrentItem="False"
                               PreviewMouseRightButtonDown="ResultsGrid_PreviewMouseRightButtonDown"
                               ContextMenuOpening="ResultsGrid_ContextMenuOpening"
+                              Sorting="ResultsGrid_Sorting"
                               Visibility="{Binding ShowEmptyState, Converter={StaticResource BoolVis}, ConverterParameter=invert}">
                         <DataGrid.ContextMenu>
                             <ContextMenu>

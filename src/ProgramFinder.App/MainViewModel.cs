@@ -52,6 +52,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private List<ProgramRecord> _changed = [];
     private readonly ScanClock _clock = new();
     private readonly ScanProgressBoard _board = new();
+    private readonly LiveScanList _live = new();
+    private bool _userSorted;
     private ScanProgress? _lastProgress;
     private DateTimeOffset? _scanOrigin;
     private string _currentFolderLine = "";
@@ -110,8 +112,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (!Set(ref _filterText, value))
                 return;
+            _live.Filter = _filterText;
             _view?.Refresh();
-            if (Selected != null && !Matches(Selected))
+            if (Selected != null && !ProgramRecordFilter.Matches(Selected, _filterText))
                 Selected = null;
             UpdateSummary();
         }
@@ -130,6 +133,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (!Set(ref _isScanning, value))
                 return;
+            _live.Scanning = value;
             Raise(nameof(CanScan));
             Raise(nameof(CanCancel));
             Raise(nameof(CanPause));
@@ -211,7 +215,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void Attach(ICollectionView view)
     {
         _view = view;
-        view.Filter = item => item is ProgramRecord record && Matches(record);
+        view.Filter = item => item is ProgramRecord record && ProgramRecordFilter.Matches(record, _filterText);
     }
 
     public void LoadSettings()
@@ -278,6 +282,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Programs = Records.ToList()
     };
 
+    public void NoteUserSort() => _userSorted = true;
+
+    public void ClearUserSort() => _userSorted = false;
+
+    /// <summary>Adds finished records from the scan. A path already in the list is left as it is.</summary>
+    public void AddLiveRecords(IReadOnlyList<ProgramRecord> incoming)
+    {
+        var added = _live.AddNew(incoming);
+        foreach (var record in added)
+            Records.Add(record);
+        if (added.Count > 0)
+            UpdateSummary();
+    }
+
     public ScanRequest BuildRequest()
     {
         var extensions = new List<string>();
@@ -306,7 +324,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void BeginScan()
     {
-        Records.Clear();
+        ClearRecords();
+        ClearUserSort();
+        ClearViewSort();
         Selected = null;
         ClearDiff();
         _scanOrigin = DateTimeOffset.Now;
@@ -453,7 +473,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 ? "No executables or installer packages were found."
                 : $"{Records.Count:N0} files read.";
         ProgressMessage = ended + " " + ActivityLine;
-        ApplySort();
+        if (!_userSorted)
+            ApplySort();
         UpdateSummary();
     }
 
@@ -482,9 +503,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void LoadExport(ScanExport export)
     {
-        Records.Clear();
-        foreach (var program in export.Programs)
-            Records.Add(program);
+        ClearUserSort();
+        ReplaceAllRecords(export.Programs);
         _result = new ScanResult
         {
             RootPath = export.RootPath ?? "",
@@ -618,23 +638,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// <summary>Drops rows whose files were gone when the resumed scan re-checked the folders.</summary>
     public void KeepSavedRows(IReadOnlyList<ProgramRecord> programs)
     {
-        var keep = new HashSet<string>(programs.Select(program => program.FullPath), StringComparer.OrdinalIgnoreCase);
-        for (var i = Records.Count - 1; i >= 0; i--)
-        {
-            if (!keep.Contains(Records[i].FullPath))
-                Records.RemoveAt(i);
-        }
-
+        _live.KeepOnly(programs.Select(program => program.FullPath).ToList());
+        Records.Clear();
+        foreach (var record in _live.Records)
+            Records.Add(record);
+        if (Selected != null && !Records.Contains(Selected))
+            Selected = null;
         UpdateSummary();
     }
 
     public void LoadSavedScan(ScanCheckpointSnapshot snapshot)
     {
         var state = snapshot.State;
-        Records.Clear();
+        ClearUserSort();
+        ReplaceAllRecords(snapshot.Programs);
         Selected = null;
-        foreach (var program in snapshot.Programs)
-            Records.Add(program);
         _result = ResultFromCheckpoint(snapshot);
         ApplyCheckpointOptions(state);
         ClearDiff();
@@ -696,6 +714,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _liveMspCount = state.MspCount;
         _livePackageCount = state.PackageCount;
         CaptureLiveRequest();
+        ClearUserSort();
+        ClearViewSort();
         IsScanning = true;
         ShowProgress = true;
         ShowStatus = true;
@@ -722,11 +742,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void UpdateSummary()
     {
-        var attention = Records.Count(record => record.NeedsAttention);
-        var visible = _view?.Cast<object>().Count() ?? Records.Count;
-        SummaryText = string.IsNullOrWhiteSpace(FilterText)
-            ? $"{Records.Count:N0} programs · {attention:N0} need a closer look"
-            : $"{visible:N0} shown of {Records.Count:N0} · {attention:N0} need a closer look";
+        _live.Scanning = IsScanning;
+        _live.Filter = FilterText;
+        SummaryText = _live.Summary;
         ShowEmptyState = !IsScanning && Records.Count == 0;
         Raise(nameof(CanExport));
     }
@@ -778,12 +796,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void ReplaceRecords(IReadOnlyList<ProgramRecord> programs)
     {
-        Records.Clear();
+        ReplaceAllRecords(programs);
         Selected = null;
-        foreach (var program in programs)
-            Records.Add(program);
         ApplySort();
         UpdateSummary();
+    }
+
+    private void ClearRecords()
+    {
+        _live.Clear();
+        Records.Clear();
+    }
+
+    private void ReplaceAllRecords(IEnumerable<ProgramRecord> programs)
+    {
+        _live.ReplaceAll(programs);
+        Records.Clear();
+        foreach (var program in _live.Records)
+            Records.Add(program);
+    }
+
+    private void ClearViewSort()
+    {
+        if (_view is not ListCollectionView list || list.SortDescriptions.Count == 0)
+            return;
+        using (list.DeferRefresh())
+            list.SortDescriptions.Clear();
     }
 
     private void StopClock()
@@ -868,38 +906,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
             list.SortDescriptions.Add(new SortDescription(nameof(ProgramRecord.RelativePath), ListSortDirection.Ascending));
         }
     }
-
-    private bool Matches(ProgramRecord record)
-    {
-        var query = _filterText.Trim();
-        if (query.Length == 0)
-            return true;
-        return Has(record.DisplayName, query)
-            || Has(record.FileName, query)
-            || Has(record.RelativePath, query)
-            || Has(record.FullPath, query)
-            || Has(record.Publisher, query)
-            || Has(record.BestVersion, query)
-            || Has(record.ProductName, query)
-            || Has(record.Signer, query)
-            || Has(record.VersionNotes, query)
-            || HasReasonCode(record.AttentionReasons, query)
-            || HasReasonCode(record.VersionDifferences, query)
-            || Has(record.ChangeLabel, query);
-    }
-
-    private static bool HasReasonCode(List<VersionReason> reasons, string query)
-    {
-        foreach (var reason in reasons)
-        {
-            if (Has(reason.Code, query))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool Has(string? value, string query) =>
-        value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
 
     private void RebuildSelection()
     {

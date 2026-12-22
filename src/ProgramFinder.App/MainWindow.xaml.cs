@@ -337,17 +337,27 @@ public partial class MainWindow : Window
 
     private void ShowChanged_Click(object sender, RoutedEventArgs e) => _model.ShowDiffSlice("Changed");
 
+    private void ResultsGrid_Sorting(object sender, DataGridSortingEventArgs e) => _model.NoteUserSort();
+
     private void Flush()
     {
-        var any = false;
+        List<ProgramRecord>? batch = null;
         while (_pending.TryDequeue(out var record))
         {
-            // The results view checks its filter on each insert, including during a scan.
-            _model.Records.Add(record);
-            any = true;
+            batch ??= [];
+            batch.Add(record);
         }
-        if (any)
-            _model.UpdateSummary();
+
+        if (batch == null)
+            return;
+
+        var selected = _model.Selected;
+        var scroll = FindDescendant<ScrollViewer>(ResultsGrid);
+        var offset = scroll?.VerticalOffset ?? 0;
+        _model.AddLiveRecords(batch);
+        if (selected != null && _model.Records.Contains(selected))
+            _model.Selected = selected;
+        scroll?.ScrollToVerticalOffset(offset);
     }
 
     private void LoadPrevious_Click(object sender, RoutedEventArgs e)
@@ -734,6 +744,22 @@ public partial class MainWindow : Window
         if (menu == null || menu.Items.Count == 0)
             return null;
         return menu.Items[0] as MenuItem;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject current) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(current);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(current, i);
+            if (child is T match)
+                return match;
+            var nested = FindDescendant<T>(child);
+            if (nested != null)
+                return nested;
+        }
+
+        return null;
     }
 
     private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject

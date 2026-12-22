@@ -20,9 +20,11 @@ public partial class MainWindow : Window
     private readonly ConcurrentQueue<ProgramRecord> _pending = new();
     private readonly DispatcherTimer _flush;
     private CancellationTokenSource? _scan;
+    private Task? _scanTask;
     private ScanControl? _control;
     private ScanCheckpoint? _checkpoint;
     private bool _prompting;
+    private bool _closing;
     private ProgramRecord? _pressedRecord;
     private HelpWindow? _help;
 
@@ -70,9 +72,51 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_closing)
+        {
+            base.OnClosing(e);
+            return;
+        }
+
+        foreach (var owned in OwnedWindows.Cast<Window>().ToList())
+        {
+            try
+            {
+                owned.Close();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        if (_scanTask == null || _scanTask.IsCompleted)
+        {
+            _closing = true;
+            FlushCheckpoint();
+            base.OnClosing(e);
+            return;
+        }
+
+        // Stay open until the scan has saved. Waiting on this thread would block the scan's own
+        // finish, which comes back to this thread.
+        e.Cancel = true;
+        _closing = true;
         _scan?.Cancel();
+        _ = FinishCloseAsync();
+    }
+
+    private async Task FinishCloseAsync()
+    {
+        var scan = _scanTask;
+        if (scan != null)
+        {
+            var finished = await Task.WhenAny(scan, Task.Delay(ScanClose.WaitMilliseconds)).ConfigureAwait(true);
+            if (finished != scan)
+                FlushCheckpoint();
+        }
+
         FlushCheckpoint();
-        base.OnClosing(e);
+        Close();
     }
 
     private void PathBox_KeyDown(object sender, KeyEventArgs e)
@@ -196,7 +240,8 @@ public partial class MainWindow : Window
 
         _checkpoint?.Dispose();
         _checkpoint = new ScanCheckpoint(ProgramFinderPaths.Resume);
-        await RunScan(resume: null, continued: false);
+        _scanTask = RunScan(resume: null, continued: false);
+        await _scanTask;
     }
 
     /// <summary>Tells the user about saved scan files this version cannot use. False when there is no such problem.</summary>
@@ -413,7 +458,8 @@ public partial class MainWindow : Window
         }
 
         _model.BeginContinuedScan(snapshot);
-        await RunScan(_checkpoint.ToResume(), continued: true);
+        _scanTask = RunScan(_checkpoint.ToResume(), continued: true);
+        await _scanTask;
     }
 
     private void Open_Click(object sender, RoutedEventArgs e)

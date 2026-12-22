@@ -50,22 +50,6 @@ public sealed class SoftwareFileScanner
         status.Fraction = -1;
         Publish(pace, status, census, force: true);
 
-        try
-        {
-            await Task.Run(() =>
-            {
-                if (resume == null)
-                    Discover(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, checkpoint, request, started);
-                else
-                    DiscoverResume(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, resume, checkpoint);
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
-            return Build(request, started, warnings, discoveryErrors, census, [], cancelled: true);
-        }
-
         var already = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (resume != null)
         {
@@ -74,6 +58,23 @@ public sealed class SoftwareFileScanner
                 if (!string.IsNullOrWhiteSpace(path))
                     already.Add(Normalize(path));
             }
+        }
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (resume == null)
+                    Discover(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, checkpoint, request, started);
+                else
+                    DiscoverResume(request.RootPath, extensions, discoveryErrors, census, entries, status, pace, control, cancellationToken, resume, already, checkpoint);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            census.DropUnfinishedListing();
+            checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
+            return Build(request, started, warnings, discoveryErrors, census, [], cancelled: true);
         }
 
         var folders = census.Folders;
@@ -114,15 +115,7 @@ public sealed class SoftwareFileScanner
         var gate = new object();
         var cancelled = false;
         var parallel = Math.Clamp(request.MaxDegreeOfParallelism, 1, 16);
-        var topIndex = 0;
-        if (resume != null)
-        {
-            foreach (var path in resume.CompletedFolderPaths)
-            {
-                if (!string.IsNullOrWhiteSpace(path))
-                    topIndex++;
-            }
-        }
+        var topIndex = census.FinishedEarlier;
 
         // MSI and MSP reads stay on one STA thread. The reader must not wait on this same thread.
         using var installerThread = new StaThread();
@@ -362,6 +355,8 @@ public sealed class SoftwareFileScanner
         // How many linked folders lie between the scan folder and each top level folder: 0 or 1.
         var topLevelHops = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var rootFiles = new FolderWork { Name = "files in this folder", IsRootFiles = true, Path = fullRoot };
+        census.Listing = rootFiles;
+        census.CountingTopLevel = true;
 
         IEnumerable<string> rootEntries;
         try
@@ -403,6 +398,8 @@ public sealed class SoftwareFileScanner
             AddFile(census, rootFiles, entry);
         }
 
+        census.Listing = null;
+        census.CountingTopLevel = false;
         status.FolderCount = census.TopLevelFolderCount == 0 && rootFiles.Files.Count > 0
             ? "No top level folders. Files sit directly in the selected folder."
             : ScanStatus.FoldersFound(census.TopLevelFolderCount);
@@ -433,7 +430,9 @@ public sealed class SoftwareFileScanner
                 IsTopLevel = true,
                 Path = directory
             };
+            census.Listing = folder;
             Walk(directory, topLevelHops.GetValueOrDefault(directory), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count);
+            census.Listing = null;
             census.Folders.Add(folder);
             MarkListed(census, folder);
             SaveFolder(checkpoint, folder, census, discoveryErrors);
@@ -554,6 +553,7 @@ public sealed class SoftwareFileScanner
         ScanControl? control,
         CancellationToken cancellationToken,
         ScanResume resume,
+        HashSet<string> already,
         ScanCheckpoint? checkpoint)
     {
         control?.Wait(cancellationToken);
@@ -641,17 +641,21 @@ public sealed class SoftwareFileScanner
         var finishedEarlier = 0;
         FolderWork? rootFiles = null;
         var enumerateRootFiles = false;
-        if (!resume.RootFilesComplete && rootSaved != null)
+        var rootFilesDone = resume.RootFilesComplete && (rootSaved == null || AllRead(rootSaved, already));
+        if (!rootFilesDone && rootSaved != null)
         {
             rootFiles = FromResume(rootSaved, fullRoot);
             foreach (var file in rootFiles.Files)
                 seen.Add(Normalize(file));
         }
-        else if (!resume.RootFilesComplete)
+        else if (!rootFilesDone)
         {
             rootFiles = new FolderWork { Name = "files in this folder", IsRootFiles = true, Path = fullRoot };
             enumerateRootFiles = true;
+            census.Listing = rootFiles;
         }
+
+        census.CountingTopLevel = !resume.CensusKnown;
 
         IEnumerable<string> rootEntries;
         try
@@ -681,14 +685,17 @@ public sealed class SoftwareFileScanner
                 if (!seenTop.Add(full))
                     continue;
                 pendingHops[full] = hops;
-                if (completed.Contains(full))
+                var isSaved = discovered.TryGetValue(full, out var saved);
+                // A folder marked finished is believed only while every file listed in it has a saved
+                // record. Whatever is missing is read again from the saved list.
+                if (completed.Contains(full) && (!isSaved || AllRead(saved!, already)))
                 {
                     finishedEarlier++;
                     continue;
                 }
 
-                if (discovered.TryGetValue(full, out var saved))
-                    restored.Add(FromResume(saved, full));
+                if (isSaved)
+                    restored.Add(FromResume(saved!, full));
                 else
                     pendingWalk.Add(full);
                 continue;
@@ -701,11 +708,14 @@ public sealed class SoftwareFileScanner
             AddFile(census, rootFiles, entry);
         }
 
+        census.Listing = null;
+        census.CountingTopLevel = false;
         census.TopLevelFolderCount = seenTop.Count;
         // Folders finished in an earlier session are both listed and finished. Only ones still in the
         // scan folder count, so the figure can never pass the total.
         census.TopLevelListed = finishedEarlier;
         census.TopLevelFinished = finishedEarlier;
+        census.FinishedEarlier = finishedEarlier;
         foreach (var folder in restored)
             MarkListed(census, folder);
         status.FolderCount = census.TopLevelFolderCount == 0 && (rootFiles?.Files.Count ?? 0) > 0
@@ -754,7 +764,9 @@ public sealed class SoftwareFileScanner
                 IsTopLevel = true,
                 Path = item.WalkPath!
             };
+            census.Listing = folder;
             Walk(item.WalkPath!, pendingHops.GetValueOrDefault(item.WalkPath!), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count);
+            census.Listing = null;
             census.Folders.Add(folder);
             MarkListed(census, folder);
             SaveFolder(checkpoint, folder, census, discoveryErrors);
@@ -768,6 +780,17 @@ public sealed class SoftwareFileScanner
             status.Discovered = census.Exe + census.Msi + census.Msp + census.Packages;
             Publish(pace, status, census, force: walked == pendingWalk.Count);
         }
+    }
+
+    private static bool AllRead(ScanResumeFolder saved, HashSet<string> already)
+    {
+        foreach (var file in saved.Files)
+        {
+            if (!string.IsNullOrWhiteSpace(file) && !already.Contains(Normalize(file)))
+                return false;
+        }
+
+        return true;
     }
 
     private static FolderWork FromResume(ScanResumeFolder saved, string path)
@@ -1014,14 +1037,44 @@ public sealed class SoftwareFileScanner
         public int TopLevelFolderCount;
         public int TopLevelListed;
         public int TopLevelFinished;
+        /// <summary>Top level folders an earlier session finished that are still in the scan folder.</summary>
+        public int FinishedEarlier;
         public int SubfolderCount;
         public int Exe;
         public int Msi;
         public int Msp;
         public int Packages;
+        /// <summary>The folder whose files are being listed now. Its counts are already in the totals above.</summary>
+        public FolderWork? Listing;
+        /// <summary>True while a new scan is still finding the top level folders, so their count is not final.</summary>
+        public bool CountingTopLevel;
         public List<string> Errors = [];
         public List<SkippedEntry> Skipped { get; } = [];
         public List<FolderWork> Folders { get; } = [];
+
+        /// <summary>
+        /// Takes back what a listing that was cut short had counted. That folder is listed again from
+        /// the start when the scan is resumed, so a total that kept its half count would end too high.
+        /// </summary>
+        public void DropUnfinishedListing()
+        {
+            if (Listing is { } folder)
+            {
+                SubfolderCount -= folder.Subfolders;
+                Exe -= folder.Exe;
+                Msi -= folder.Msi;
+                Msp -= folder.Msp;
+                Packages -= folder.Packages;
+                Listing = null;
+            }
+
+            if (CountingTopLevel)
+            {
+                Known = false;
+                TopLevelFolderCount = 0;
+                CountingTopLevel = false;
+            }
+        }
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -32,7 +33,7 @@ public sealed class ScanCheckpointFolder
 
 public sealed class ScanCheckpointState
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = ScanCheckpoint.CurrentSchemaVersion;
     public string RootPath { get; set; } = "";
     public List<string> Extensions { get; set; } = [];
     public bool ReadSignatures { get; set; }
@@ -62,6 +63,42 @@ public sealed class ScanCheckpointSnapshot
 {
     public required ScanCheckpointState State { get; init; }
     public required IReadOnlyList<ProgramRecord> Programs { get; init; }
+
+    /// <summary>True when state.json could not be read and the complete state.json.tmp beside it was used.</summary>
+    public bool StateFromTemp { get; init; }
+}
+
+public enum SavedScanStatus
+{
+    /// <summary>Nothing is saved.</summary>
+    None,
+
+    /// <summary>A saved scan is there and this version can read it.</summary>
+    Ready,
+
+    /// <summary>Files are there, and neither state.json nor state.json.tmp can be read.</summary>
+    Unreadable,
+
+    /// <summary>The saved scan was written by a newer version, in a format this one does not know.</summary>
+    Newer
+}
+
+/// <summary>What is in the saved scan folder, and whether this version can use it.</summary>
+public sealed class SavedScanInfo
+{
+    public required SavedScanStatus Status { get; init; }
+    public required string Directory { get; init; }
+
+    /// <summary>Set only when <see cref="Status"/> is <see cref="SavedScanStatus.Ready"/>.</summary>
+    public ScanCheckpointState? State { get; init; }
+
+    /// <summary>True when state.json could not be read and the complete state.json.tmp beside it was used.</summary>
+    public bool StateFromTemp { get; init; }
+
+    /// <summary>The format number in the files. Zero when it could not be read.</summary>
+    public int SchemaVersion { get; init; }
+
+    public bool IsUnfinished => Status == SavedScanStatus.Ready && State is { Complete: false };
 }
 
 /// <summary>
@@ -72,6 +109,17 @@ public sealed class ScanCheckpoint : IDisposable
 {
     public const string StateFileName = "state.json";
     public const string ProgramsFileName = "programs.jsonl";
+
+    /// <summary>The newest format of state.json this version reads. A file with a higher number is left alone.</summary>
+    public const int CurrentSchemaVersion = 1;
+
+    /// <summary>How the name of a folder holding saved scan files that were moved out of the way starts.</summary>
+    public const string SetAsidePrefix = "set-aside-";
+
+    public const string InUseMessage =
+        "The saved scan files are in use by another Program Finder window. Wait for its scan to end, or close that window, then try again.";
+
+    private const string RecordStart = "{\"fullPath\":";
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions LineOptions = new()
@@ -102,39 +150,51 @@ public sealed class ScanCheckpoint : IDisposable
         _programsPath = Path.Combine(directory, ProgramsFileName);
     }
 
-    public static ScanCheckpointState? TryReadState(string directory)
+    /// <summary>
+    /// Where <see cref="StartNew"/> moved saved scan files that this version could not read, or null
+    /// when it moved nothing.
+    /// </summary>
+    public string? SetAsideFolder { get; private set; }
+
+    /// <summary>
+    /// Says what is saved in a folder without changing anything. A state.json that cannot be read is
+    /// replaced by a complete state.json.tmp when there is one: that is the state a crash caught
+    /// between being written and being put in place.
+    /// </summary>
+    public static SavedScanInfo Examine(string directory)
     {
-        try
-        {
-            var path = Path.Combine(directory, StateFileName);
-            if (!File.Exists(path))
-                return null;
-            var state = JsonSerializer.Deserialize<ScanCheckpointState>(File.ReadAllText(path), ScanExportWriter.JsonOptions);
-            if (state == null || string.IsNullOrWhiteSpace(state.RootPath))
-                return null;
-            state.CompletedFolderPaths ??= [];
-            state.Folders ??= [];
-            state.Extensions ??= [];
-            state.Warnings ??= [];
-            state.DiscoveryErrors ??= [];
-            state.SkippedEntries ??= [];
-            state.SkippedEntries.RemoveAll(entry => entry == null);
-            return state;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
+        var statePath = Path.Combine(directory, StateFileName);
+        var main = ReadStateFile(statePath);
+        if (main.Outcome == StateFile.Readable)
+            return new SavedScanInfo { Status = SavedScanStatus.Ready, Directory = directory, State = main.State, SchemaVersion = main.SchemaVersion };
+        if (main.Outcome == StateFile.Newer)
+            return new SavedScanInfo { Status = SavedScanStatus.Newer, Directory = directory, SchemaVersion = main.SchemaVersion };
+
+        var temp = ReadStateFile(statePath + ".tmp");
+        if (temp.Outcome == StateFile.Readable)
+            return new SavedScanInfo { Status = SavedScanStatus.Ready, Directory = directory, State = temp.State, StateFromTemp = true, SchemaVersion = temp.SchemaVersion };
+        if (temp.Outcome == StateFile.Newer)
+            return new SavedScanInfo { Status = SavedScanStatus.Newer, Directory = directory, SchemaVersion = temp.SchemaVersion };
+
+        // A torn state.json.tmp on its own is a scan that never got as far as saving anything.
+        var leftBehind = main.Outcome == StateFile.Damaged || HasContent(Path.Combine(directory, ProgramsFileName));
+        return new SavedScanInfo { Status = leftBehind ? SavedScanStatus.Unreadable : SavedScanStatus.None, Directory = directory };
     }
 
-    public static ScanCheckpointSnapshot? TryLoad(string directory)
+    /// <summary>The state of the saved scan, or null when there is none this version can read.</summary>
+    public static ScanCheckpointState? TryReadState(string directory) => Examine(directory).State;
+
+    public static ScanCheckpointSnapshot? TryLoad(string directory) => TryLoad(Examine(directory));
+
+    public static ScanCheckpointSnapshot? TryLoad(SavedScanInfo saved)
     {
-        var state = TryReadState(directory);
-        if (state == null)
+        ArgumentNullException.ThrowIfNull(saved);
+        var state = saved.State;
+        if (saved.Status != SavedScanStatus.Ready || state == null)
             return null;
         var scannedAt = state.FinishedAt ?? (state.StartedAt == default ? null : state.StartedAt);
-        var programs = ReadPrograms(Path.Combine(directory, ProgramsFileName), scannedAt);
-        return new ScanCheckpointSnapshot { State = state, Programs = programs };
+        var programs = ReadPrograms(Path.Combine(saved.Directory, ProgramsFileName), scannedAt);
+        return new ScanCheckpointSnapshot { State = state, Programs = programs, StateFromTemp = saved.StateFromTemp };
     }
 
     public static ScanCheckpoint OpenAppending(ScanCheckpointSnapshot snapshot, string directory)
@@ -148,9 +208,41 @@ public sealed class ScanCheckpoint : IDisposable
                 checkpoint._readPaths.Add(Normalize(program.FullPath));
         }
 
-        checkpoint.OpenWriter();
+        checkpoint._state.SavedFileCount = snapshot.Programs.Count;
+        try
+        {
+            checkpoint.OpenWriter();
+            if (snapshot.StateFromTemp)
+                checkpoint.PromoteTempState();
+        }
+        catch
+        {
+            checkpoint.Dispose();
+            throw;
+        }
+
         checkpoint._lastStateTick = Environment.TickCount64;
         return checkpoint;
+    }
+
+    /// <summary>
+    /// Moves the saved scan files into a dated folder beside them and returns that folder, or null
+    /// when there was nothing to move. Nothing is deleted.
+    /// </summary>
+    public static string? SetAside(string directory, DateTimeOffset now)
+    {
+        string[] names = [ProgramsFileName, StateFileName, StateFileName + ".tmp"];
+        var present = names.Where(name => File.Exists(Path.Combine(directory, name))).ToList();
+        if (present.Count == 0)
+            return null;
+        var stamped = Path.Combine(directory, SetAsidePrefix + now.ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+        var folder = stamped;
+        for (var copy = 2; Directory.Exists(folder); copy++)
+            folder = stamped + "-" + copy.ToString(CultureInfo.InvariantCulture);
+        Directory.CreateDirectory(folder);
+        foreach (var name in present)
+            File.Move(Path.Combine(directory, name), Path.Combine(folder, name));
+        return folder;
     }
 
     public void StartNew(string fullRoot, ScanRequest request, DateTimeOffset started)
@@ -159,24 +251,40 @@ public sealed class ScanCheckpoint : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             CloseWriter();
-            _state = new ScanCheckpointState
-            {
-                RootPath = fullRoot,
-                Extensions = request.ResolvedExtensions().OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToList(),
-                ReadSignatures = request.ReadSignatures,
-                StartedAt = started,
-                Complete = false,
-                Cancelled = false,
-                Warnings = ScanWarnings.ForRoot(fullRoot)
-            };
+            _state = null;
             _readPaths.Clear();
             _pendingStateFiles = 0;
-            _lastStateTick = Environment.TickCount64;
             Directory.CreateDirectory(_directory);
-            // State is replaced first. The previous programs file survives until this write succeeds.
-            WriteStateAtomic();
-            _programs = new FileStream(_programsPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 4096);
-            _writer = new StreamWriter(_programs, Utf8);
+            // Files this version cannot read are never written over. They may be all that is left of a long scan.
+            if (Examine(_directory).Status is SavedScanStatus.Unreadable or SavedScanStatus.Newer)
+                SetAsideFolder = SetAside(_directory, started);
+
+            var programs = OpenPrograms();
+            try
+            {
+                _state = new ScanCheckpointState
+                {
+                    RootPath = fullRoot,
+                    Extensions = request.ResolvedExtensions().OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToList(),
+                    ReadSignatures = request.ReadSignatures,
+                    StartedAt = started,
+                    Complete = false,
+                    Cancelled = false,
+                    Warnings = ScanWarnings.ForRoot(fullRoot)
+                };
+                // State is replaced first. The previous programs file survives until this write succeeds.
+                WriteStateAtomic();
+                programs.SetLength(0);
+            }
+            catch
+            {
+                _state = null;
+                programs.Dispose();
+                throw;
+            }
+
+            _programs = programs;
+            _writer = new StreamWriter(programs, Utf8);
         }
     }
 
@@ -372,7 +480,7 @@ public sealed class ScanCheckpoint : IDisposable
         if (!File.Exists(path))
             return programs;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream, Encoding.UTF8);
         while (reader.ReadLine() is { } line)
         {
@@ -385,7 +493,7 @@ public sealed class ScanCheckpoint : IDisposable
             }
             catch (JsonException)
             {
-                continue;
+                record = RecordAfterTornOne(line);
             }
 
             if (record == null || string.IsNullOrWhiteSpace(record.FullPath))
@@ -399,11 +507,81 @@ public sealed class ScanCheckpoint : IDisposable
         return programs;
     }
 
+    /// <summary>
+    /// Builds before this one wrote the next record straight after a record a crash had cut short, so
+    /// one line can hold a torn record with a whole one after it. The whole one is returned. A line
+    /// that is only a torn record gives null: that file was read again when the scan was resumed.
+    /// </summary>
+    private static ProgramRecord? RecordAfterTornOne(string line)
+    {
+        var start = line.LastIndexOf(RecordStart, StringComparison.Ordinal);
+        if (start <= 0)
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<ProgramRecord>(line[start..], LineOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private void OpenWriter()
     {
         Directory.CreateDirectory(_directory);
-        _programs = new FileStream(_programsPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, 4096);
-        _writer = new StreamWriter(_programs, Utf8);
+        var programs = OpenPrograms();
+        try
+        {
+            EndOnLineBoundary(programs);
+            programs.Seek(0, SeekOrigin.End);
+        }
+        catch
+        {
+            programs.Dispose();
+            throw;
+        }
+
+        _programs = programs;
+        _writer = new StreamWriter(programs, Utf8);
+    }
+
+    private FileStream OpenPrograms()
+    {
+        try
+        {
+            // Others may read the file while it grows. A second writer would mix its lines into this one's.
+            return new FileStream(_programsPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096);
+        }
+        catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33)
+        {
+            throw new IOException(InUseMessage, ex);
+        }
+    }
+
+    /// <summary>
+    /// A crash can leave the last record cut short with no line ending. The cut record is closed off
+    /// with a line ending so the next record starts on a line of its own. It is not removed: the
+    /// loader skips it, and its file is read again because it has no whole record.
+    /// </summary>
+    private static void EndOnLineBoundary(FileStream programs)
+    {
+        if (programs.Length == 0)
+            return;
+        programs.Seek(-1, SeekOrigin.End);
+        if (programs.ReadByte() == '\n')
+            return;
+        programs.Seek(0, SeekOrigin.End);
+        programs.WriteByte((byte)'\n');
+        programs.Flush(flushToDisk: true);
+    }
+
+    private void PromoteTempState()
+    {
+        if (File.Exists(_statePath))
+            File.Replace(_tempStatePath, _statePath, destinationBackupFileName: null, ignoreMetadataErrors: true);
+        else
+            File.Move(_tempStatePath, _statePath);
     }
 
     private bool StateDue()
@@ -420,7 +598,13 @@ public sealed class ScanCheckpoint : IDisposable
             return;
         Directory.CreateDirectory(_directory);
         var json = JsonSerializer.Serialize(_state, ScanExportWriter.JsonOptions);
-        File.WriteAllText(_tempStatePath, json, Utf8);
+        using (var temp = new FileStream(_tempStatePath, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+        {
+            temp.Write(Utf8.GetBytes(json));
+            // On disk before it takes the place of the last good state, so a power cut cannot leave an empty file there.
+            temp.Flush(flushToDisk: true);
+        }
+
         if (File.Exists(_statePath))
             File.Replace(_tempStatePath, _statePath, destinationBackupFileName: null, ignoreMetadataErrors: true);
         else
@@ -472,6 +656,159 @@ public sealed class ScanCheckpoint : IDisposable
 
         _writer = null;
         _programs = null;
+    }
+
+    private enum StateFile
+    {
+        Missing,
+        Readable,
+        Damaged,
+        Newer
+    }
+
+    private static (StateFile Outcome, ScanCheckpointState? State, int SchemaVersion) ReadStateFile(string path)
+    {
+        string json;
+        try
+        {
+            if (!File.Exists(path))
+                return (StateFile.Missing, null, 0);
+            // A running scan puts a new file in this one's place. A reader that shares everything cannot get in its way.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            json = reader.ReadToEnd();
+        }
+        catch (FileNotFoundException)
+        {
+            return (StateFile.Missing, null, 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (StateFile.Damaged, null, 0);
+        }
+
+        try
+        {
+            // The number is read on its own first: the rest of a newer format may not fit this version's fields.
+            var version = 0;
+            using (var document = JsonDocument.Parse(json))
+            {
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                    return (StateFile.Damaged, null, 0);
+                if (document.RootElement.TryGetProperty("schemaVersion", out var number)
+                    && number.ValueKind == JsonValueKind.Number
+                    && number.TryGetInt32(out var value))
+                {
+                    version = value;
+                }
+            }
+
+            if (version > CurrentSchemaVersion)
+                return (StateFile.Newer, null, version);
+            var state = JsonSerializer.Deserialize<ScanCheckpointState>(json, ScanExportWriter.JsonOptions);
+            if (state == null || string.IsNullOrWhiteSpace(state.RootPath))
+                return (StateFile.Damaged, null, version);
+            Repair(state);
+            // Whatever is saved from here on is written by this version, in its format.
+            state.SchemaVersion = CurrentSchemaVersion;
+            return (StateFile.Readable, state, version);
+        }
+        catch (JsonException)
+        {
+            return (StateFile.Damaged, null, 0);
+        }
+    }
+
+    /// <summary>Fills in what an older build did not write, so the rest of the app never meets a null.</summary>
+    private static void Repair(ScanCheckpointState state)
+    {
+        state.CompletedFolderPaths ??= [];
+        state.CompletedFolderPaths.RemoveAll(string.IsNullOrWhiteSpace);
+        state.Folders ??= [];
+        state.Folders.RemoveAll(folder => folder == null);
+        foreach (var folder in state.Folders)
+        {
+            folder.Path ??= "";
+            folder.Name ??= "";
+            folder.Files ??= [];
+            folder.Files.RemoveAll(string.IsNullOrWhiteSpace);
+        }
+
+        state.Extensions ??= [];
+        state.Extensions.RemoveAll(string.IsNullOrWhiteSpace);
+        state.Warnings ??= [];
+        state.Warnings.RemoveAll(item => item == null);
+        state.DiscoveryErrors ??= [];
+        state.DiscoveryErrors.RemoveAll(item => item == null);
+        state.SkippedEntries ??= [];
+        state.SkippedEntries.RemoveAll(entry => entry == null);
+        TotalsFromFolders(state);
+    }
+
+    /// <summary>
+    /// The totals are the sum of the folders that were listed. A build that saved them after Cancel in
+    /// step 1 also counted the folder it was part way through, which is listed again on resume and
+    /// was then counted twice. So the saved totals are not used when the folder entries can give them.
+    /// </summary>
+    private static void TotalsFromFolders(ScanCheckpointState state)
+    {
+        if (!state.CensusKnown)
+            return;
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rootListed = false;
+        foreach (var folder in state.Folders)
+        {
+            if (!folder.EnumerationComplete)
+                continue;
+            if (folder.IsRootFiles)
+                rootListed = true;
+            else
+                listed.Add(Normalize(folder.Path));
+        }
+
+        // A folder marked finished with no entry of its own has counts that exist only in the totals.
+        if (state.RootFilesReadComplete && !rootListed)
+            return;
+        foreach (var path in state.CompletedFolderPaths)
+        {
+            if (!listed.Contains(Normalize(path)))
+                return;
+        }
+
+        var subfolders = 0;
+        var exe = 0;
+        var msi = 0;
+        var msp = 0;
+        var packages = 0;
+        foreach (var folder in state.Folders)
+        {
+            if (!folder.EnumerationComplete)
+                continue;
+            subfolders += folder.Subfolders;
+            exe += folder.Exe;
+            msi += folder.Msi;
+            msp += folder.Msp;
+            packages += folder.Packages;
+        }
+
+        state.SubfolderCount = subfolders;
+        state.ExeCount = exe;
+        state.MsiCount = msi;
+        state.MspCount = msp;
+        state.PackageCount = packages;
+    }
+
+    private static bool HasContent(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists && file.Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string Normalize(string path)

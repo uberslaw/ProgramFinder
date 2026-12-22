@@ -55,7 +55,8 @@ internal sealed class ScanListingEvent
 /// </summary>
 internal sealed class ScanListingJournal : IDisposable
 {
-    public const string FileName = "listing.jsonl";
+    public const string FileName = "scan-listing.jsonl";
+    public const string LegacyFileName = "listing.jsonl";
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions LineOptions = new()
@@ -125,7 +126,7 @@ internal sealed class ScanListingJournal : IDisposable
 
     public static ScanListingProgress? Replay(string directory, string? rootPath, DateTimeOffset startedAt, IReadOnlyCollection<string> completedTopLevel)
     {
-        var path = Path.Combine(directory, FileName);
+        var path = ResolvePath(directory);
         if (!File.Exists(path))
             return null;
 
@@ -243,8 +244,11 @@ internal sealed class ScanListingJournal : IDisposable
     {
         try
         {
-            var file = new FileInfo(Path.Combine(directory, FileName));
-            return file.Exists && file.Length > 0;
+            var file = new FileInfo(ResolvePath(directory));
+            if (file.Exists && file.Length > 0)
+                return true;
+            var legacy = new FileInfo(Path.Combine(directory, LegacyFileName));
+            return legacy.Exists && legacy.Length > 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -340,6 +344,15 @@ internal sealed class ScanListingJournal : IDisposable
 
         _writer = null;
         _stream = null;
+    }
+
+    public static string ResolvePath(string directory)
+    {
+        var current = Path.Combine(directory, FileName);
+        if (File.Exists(current))
+            return current;
+        var legacy = Path.Combine(directory, LegacyFileName);
+        return File.Exists(legacy) ? legacy : current;
     }
 
     private static string Normalize(string path)

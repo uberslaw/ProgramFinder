@@ -33,11 +33,11 @@ internal sealed class SavedScanFixture : IDisposable
 
     public string Store { get; }
 
-    public string StatePath => Path.Combine(Store, ScanCheckpoint.StateFileName);
+    public string StatePath => Path.Combine(Store, ScanCheckpoint.LegacyStateFileName);
 
     public string TempStatePath => StatePath + ".tmp";
 
-    public string ProgramsPath => Path.Combine(Store, ScanCheckpoint.ProgramsFileName);
+    public string ProgramsPath => ScanCheckpoint.ProgramsPath(Store);
 
     /// <param name="name">A folder under SavedScans, or null for the tree with nothing saved.</param>
     public static SavedScanFixture Open(string? name = null)
@@ -66,7 +66,7 @@ internal sealed class SavedScanFixture : IDisposable
 
         if (name != null)
         {
-            foreach (var file in new[] { ScanCheckpoint.StateFileName, ScanCheckpoint.ProgramsFileName })
+            foreach (var file in new[] { ScanCheckpoint.LegacyStateFileName, ScanCheckpoint.LegacyProgramsFileName })
             {
                 var text = File.ReadAllText(Path.Combine(source, name, file));
                 Assert.DoesNotContain("Users", text, StringComparison.OrdinalIgnoreCase);

@@ -57,6 +57,9 @@ public sealed class ScanCheckpointState
     public List<string> DiscoveryErrors { get; set; } = [];
     public List<SkippedEntry> SkippedEntries { get; set; } = [];
     public int SavedFileCount { get; set; }
+
+    /// <summary>Last-write time of each folder that was listed, in UTC ticks. Used to skip a re-check when nothing changed.</summary>
+    public Dictionary<string, long> DirectoryWriteTicks { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class ScanCheckpointSnapshot
@@ -107,9 +110,15 @@ public sealed class SavedScanInfo
 /// </summary>
 public sealed class ScanCheckpoint : IDisposable
 {
-    public const string StateFileName = "state.json";
-    public const string ProgramsFileName = "programs.jsonl";
+    /// <summary>Names written by this version. Builds before this one never open these files.</summary>
+    public const string StateFileName = "scan-state.json";
+    public const string ProgramsFileName = "scan-programs.jsonl";
     public const string ListingFileName = ScanListingJournal.FileName;
+
+    /// <summary>Names written by 906735d, 6024dad and f5cea73. Read until that saved scan is resumed.</summary>
+    public const string LegacyStateFileName = "state.json";
+    public const string LegacyProgramsFileName = "programs.jsonl";
+    public const string LegacyListingFileName = ScanListingJournal.LegacyFileName;
 
     /// <summary>The newest format of state.json this version reads. A file with a higher number is left alone.</summary>
     public const int CurrentSchemaVersion = 2;
@@ -169,7 +178,15 @@ public sealed class ScanCheckpoint : IDisposable
     /// </summary>
     public static SavedScanInfo Examine(string directory)
     {
-        var statePath = Path.Combine(directory, StateFileName);
+        var current = ExamineNamed(directory, StateFileName, ProgramsFileName);
+        if (current.Status != SavedScanStatus.None)
+            return current;
+        return ExamineNamed(directory, LegacyStateFileName, LegacyProgramsFileName);
+    }
+
+    private static SavedScanInfo ExamineNamed(string directory, string stateName, string programsName)
+    {
+        var statePath = Path.Combine(directory, stateName);
         var main = ReadStateFile(statePath);
         if (main.Outcome == StateFile.Readable)
             return new SavedScanInfo { Status = SavedScanStatus.Ready, Directory = directory, State = main.State, SchemaVersion = main.SchemaVersion };
@@ -182,10 +199,10 @@ public sealed class ScanCheckpoint : IDisposable
         if (temp.Outcome == StateFile.Newer)
             return new SavedScanInfo { Status = SavedScanStatus.Newer, Directory = directory, SchemaVersion = temp.SchemaVersion };
 
-        // A torn state.json.tmp on its own is a scan that never got as far as saving anything.
+        // A torn temp file on its own is a scan that never got as far as saving anything.
         var leftBehind = main.Outcome == StateFile.Damaged
-            || HasContent(Path.Combine(directory, ProgramsFileName))
-            || ScanListingJournal.HasContent(directory);
+            || HasContent(Path.Combine(directory, programsName))
+            || (stateName == StateFileName && ScanListingJournal.HasContent(directory));
         return new SavedScanInfo { Status = leftBehind ? SavedScanStatus.Unreadable : SavedScanStatus.None, Directory = directory };
     }
 
@@ -201,7 +218,7 @@ public sealed class ScanCheckpoint : IDisposable
         if (saved.Status != SavedScanStatus.Ready || state == null)
             return null;
         var scannedAt = state.FinishedAt ?? (state.StartedAt == default ? null : state.StartedAt);
-        var programs = ReadPrograms(Path.Combine(saved.Directory, ProgramsFileName), scannedAt);
+        var programs = ReadPrograms(ProgramsPath(saved.Directory), scannedAt);
         ApplyListing(state, saved.Directory);
         return new ScanCheckpointSnapshot { State = state, Programs = programs, StateFromTemp = saved.StateFromTemp };
     }
@@ -220,8 +237,9 @@ public sealed class ScanCheckpoint : IDisposable
         checkpoint._state.SavedFileCount = snapshot.Programs.Count;
         try
         {
+            checkpoint.AdoptLegacyLayout();
             checkpoint.OpenWriter();
-            if (snapshot.StateFromTemp)
+            if (snapshot.StateFromTemp && File.Exists(checkpoint._tempStatePath))
                 checkpoint.PromoteTempState();
         }
         catch
@@ -242,7 +260,11 @@ public sealed class ScanCheckpoint : IDisposable
     /// </summary>
     public static string? SetAside(string directory, DateTimeOffset now)
     {
-        string[] names = [ProgramsFileName, StateFileName, StateFileName + ".tmp", ListingFileName];
+        string[] names =
+        [
+            ProgramsFileName, StateFileName, StateFileName + ".tmp", ListingFileName,
+            LegacyProgramsFileName, LegacyStateFileName, LegacyStateFileName + ".tmp", LegacyListingFileName
+        ];
         var present = names.Where(name => File.Exists(Path.Combine(directory, name))).ToList();
         if (present.Count == 0)
             return null;
@@ -269,6 +291,7 @@ public sealed class ScanCheckpoint : IDisposable
             // Files this version cannot read are never written over. They may be all that is left of a long scan.
             if (Examine(_directory).Status is SavedScanStatus.Unreadable or SavedScanStatus.Newer)
                 SetAsideFolder = SetAside(_directory, started);
+            RemoveLegacyFiles();
 
             var programs = OpenPrograms();
             try
@@ -425,6 +448,7 @@ public sealed class ScanCheckpoint : IDisposable
         lock (_gate)
         {
             ListingEvent(new ScanListingEvent { Kind = "listed", Path = Normalize(path) });
+            NoteDirectoryTime(path);
             FlushListing(force: false);
         }
     }
@@ -558,7 +582,9 @@ public sealed class ScanCheckpoint : IDisposable
                 PackageCount = _state.PackageCount,
                 StartedAt = _state.StartedAt == default ? null : _state.StartedAt,
                 DiscoveryErrors = _state.DiscoveryErrors.ToList(),
-                SkippedEntries = _state.SkippedEntries.ToList()
+                SkippedEntries = _state.SkippedEntries.ToList(),
+                SavedWriteTimeUtc = SavedWriteTimeUtc(_directory),
+                DirectoryWriteTicks = new Dictionary<string, long>(_state.DirectoryWriteTicks, StringComparer.OrdinalIgnoreCase)
             };
         }
     }
@@ -630,6 +656,109 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
+    public static string ProgramsPath(string directory)
+    {
+        var current = Path.Combine(directory, ProgramsFileName);
+        if (File.Exists(current))
+            return current;
+        var legacy = Path.Combine(directory, LegacyProgramsFileName);
+        return File.Exists(legacy) ? legacy : current;
+    }
+
+    public void DropPrograms(IEnumerable<string> paths)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            var drop = new HashSet<string>(paths.Select(Normalize), StringComparer.OrdinalIgnoreCase);
+            if (drop.Count == 0)
+                return;
+            foreach (var path in drop)
+                _readPaths.Remove(path);
+            if (_state != null)
+                _state.SavedFileCount = _readPaths.Count;
+            CloseWriter();
+            var kept = ReadPrograms(_programsPath).Where(record => !drop.Contains(Normalize(record.FullPath))).ToList();
+            using (var stream = new FileStream(_programsPath, FileMode.Create, FileAccess.Write, FileShare.Read, 4096))
+            using (var writer = new StreamWriter(stream, Utf8))
+            {
+                foreach (var record in kept)
+                    writer.WriteLine(JsonSerializer.Serialize(record, LineOptions));
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+
+            OpenWriter();
+        }
+    }
+
+    private void AdoptLegacyLayout()
+    {
+        if (File.Exists(_statePath) || File.Exists(_tempStatePath))
+            return;
+        var legacyState = Path.Combine(_directory, LegacyStateFileName);
+        var legacyTemp = legacyState + ".tmp";
+        if (!File.Exists(legacyState) && !File.Exists(legacyTemp))
+            return;
+        var legacyPrograms = Path.Combine(_directory, LegacyProgramsFileName);
+        if (File.Exists(legacyPrograms) && !File.Exists(_programsPath))
+            File.Copy(legacyPrograms, _programsPath);
+        var legacyListing = Path.Combine(_directory, LegacyListingFileName);
+        var listing = Path.Combine(_directory, ListingFileName);
+        if (File.Exists(legacyListing) && !File.Exists(listing))
+            File.Copy(legacyListing, listing);
+        WriteStateAtomic();
+        RemoveLegacyFiles();
+    }
+
+    private void RemoveLegacyFiles()
+    {
+        foreach (var name in new[] { LegacyStateFileName, LegacyStateFileName + ".tmp", LegacyProgramsFileName, LegacyListingFileName })
+        {
+            var path = Path.Combine(_directory, name);
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private void NoteDirectoryTime(string path)
+    {
+        if (_state == null)
+            return;
+        try
+        {
+            _state.DirectoryWriteTicks[Normalize(path)] = Directory.GetLastWriteTimeUtc(path).Ticks;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+    }
+
+    private static DateTime SavedWriteTimeUtc(string directory)
+    {
+        foreach (var name in new[] { StateFileName, StateFileName + ".tmp", LegacyStateFileName, LegacyStateFileName + ".tmp" })
+        {
+            var path = Path.Combine(directory, name);
+            try
+            {
+                if (File.Exists(path))
+                    return File.GetLastWriteTimeUtc(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return DateTime.MinValue;
+    }
+
     private void OpenListing()
     {
         _listing ??= new ScanListingJournal(_directory);
@@ -676,7 +805,7 @@ public sealed class ScanCheckpoint : IDisposable
         state.MsiCount += progress.Msi;
         state.MspCount += progress.Msp;
         state.PackageCount += progress.Packages;
-        foreach (var item in ScanListingJournal.ReadEvents(Path.Combine(directory, ListingFileName)))
+        foreach (var item in ScanListingJournal.ReadEvents(ScanListingJournal.ResolvePath(directory)))
         {
             if (item.Kind == "error" && !string.IsNullOrWhiteSpace(item.Error) && !state.DiscoveryErrors.Contains(item.Error))
                 state.DiscoveryErrors.Add(item.Error);
@@ -909,6 +1038,7 @@ public sealed class ScanCheckpoint : IDisposable
         state.DiscoveryErrors.RemoveAll(item => item == null);
         state.SkippedEntries ??= [];
         state.SkippedEntries.RemoveAll(entry => entry == null);
+        state.DirectoryWriteTicks ??= new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         TotalsFromFolders(state);
     }
 

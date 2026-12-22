@@ -337,9 +337,9 @@ public class SavedScanTests
         Assert.NotNull(aside);
         Assert.Equal(fixture.Store, Path.GetDirectoryName(aside));
         Assert.StartsWith(ScanCheckpoint.SetAsidePrefix, Path.GetFileName(aside), StringComparison.Ordinal);
-        Assert.Equal(stateBytes, File.ReadAllBytes(Path.Combine(aside, ScanCheckpoint.StateFileName)));
-        Assert.Equal(programBytes, File.ReadAllBytes(Path.Combine(aside, ScanCheckpoint.ProgramsFileName)));
-        Assert.Equal(temp == "torn", File.Exists(Path.Combine(aside, ScanCheckpoint.StateFileName + ".tmp")));
+        Assert.Equal(stateBytes, File.ReadAllBytes(Path.Combine(aside, ScanCheckpoint.LegacyStateFileName)));
+        Assert.Equal(programBytes, File.ReadAllBytes(Path.Combine(aside, ScanCheckpoint.LegacyProgramsFileName)));
+        Assert.Equal(temp == "torn", File.Exists(Path.Combine(aside, ScanCheckpoint.LegacyStateFileName + ".tmp")));
         Assert.Equal($"The saved scan files that could not be read were moved to {aside}. Nothing was deleted.", SavedScanText.SetAsideNote(aside));
 
         var after = ScanCheckpoint.Examine(fixture.Store);
@@ -380,8 +380,8 @@ public class SavedScanTests
 
         Assert.Equal(Path.Combine(fixture.Store, "set-aside-" + stamp), first);
         Assert.Equal(Path.Combine(fixture.Store, "set-aside-" + stamp + "-2"), second);
-        Assert.True(File.Exists(Path.Combine(first!, ScanCheckpoint.ProgramsFileName)));
-        Assert.Equal("{", File.ReadAllText(Path.Combine(second!, ScanCheckpoint.StateFileName)));
+        Assert.True(File.Exists(Path.Combine(first!, ScanCheckpoint.LegacyProgramsFileName)));
+        Assert.Equal("{", File.ReadAllText(Path.Combine(second!, ScanCheckpoint.LegacyStateFileName)));
         Assert.Empty(Directory.GetFiles(fixture.Store));
     }
 
@@ -425,8 +425,8 @@ public class SavedScanTests
             checkpoint: checkpoint);
         checkpoint.Dispose();
         Assert.NotNull(checkpoint.SetAsideFolder);
-        Assert.Equal(stateBytes, File.ReadAllBytes(Path.Combine(checkpoint.SetAsideFolder, ScanCheckpoint.StateFileName)));
-        Assert.Equal(programBytes, File.ReadAllBytes(Path.Combine(checkpoint.SetAsideFolder, ScanCheckpoint.ProgramsFileName)));
+        Assert.Equal(stateBytes, File.ReadAllBytes(Path.Combine(checkpoint.SetAsideFolder, ScanCheckpoint.LegacyStateFileName)));
+        Assert.Equal(programBytes, File.ReadAllBytes(Path.Combine(checkpoint.SetAsideFolder, ScanCheckpoint.LegacyProgramsFileName)));
     }
 
     [Theory]

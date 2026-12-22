@@ -165,6 +165,21 @@ public class ScanProgressTextTests
         Assert.Equal("1 of 1 top level folder finished", ScanProgressBoard.FinishedLine(1, 1));
         Assert.Equal("40 of 40 top level folders finished", ScanProgressBoard.FinishedLine(41, 40));
         Assert.Equal("", ScanProgressBoard.FoldersLine(new ScanProgress { Phase = "Listing", TopLevelFolderCount = 7 }));
+        Assert.Equal(
+            "Checking 12 of 40 top level folders",
+            ScanProgressBoard.FoldersLine(new ScanProgress
+            {
+                Phase = "Checking",
+                TopLevelFolderCount = 40,
+                TopLevelFoldersChecked = 12,
+                TopLevelFoldersToCheck = 40
+            }));
+        Assert.Equal(
+            ScanProgressBoard.EstimateAfterCheckText,
+            new ScanProgressBoard().Update(
+                new ScanProgress { Phase = "Checking", TopLevelFolderCount = 40, TopLevelFoldersToCheck = 40 },
+                TimeSpan.FromSeconds(20),
+                paused: false).Remaining);
     }
 
     [Fact]

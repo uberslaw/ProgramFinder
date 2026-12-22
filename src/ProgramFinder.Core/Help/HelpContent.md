@@ -82,7 +82,7 @@ The box says which step the scan stopped in:
 - `It stopped in step 2 of 2, reading version info.` It then says how many files are already read and how many top level folders were finished.
 - `It stopped before the top level folders had been counted`. The scan had only just started, so a resume lists the scan folder from the beginning.
 
-A resumed scan uses the folder, the file types and the **Read signers** choice of the saved scan, not what is on screen. Files that were already saved are not read again, and their rows are in the list as soon as the resume starts. The status lines start from the folders that were already finished.
+A resumed scan uses the folder, the file types and the **Read signers** choice of the saved scan, not what is on screen. Files that were already saved are not read again, and their rows are in the list as soon as the resume starts. While the saved folders are checked, the first status line shows the real top level folder count. The second line shows how far the check has got, for example `Checking 12 of 564 top level folders`. The time estimate reads `The time estimate starts after this check.` until that check ends.
 
 Clicking **Scan** does not carry a scan on. It starts again from the beginning. While an unfinished scan is saved the app asks before it does that. See "When the saved scan is written and when it is replaced".
 
@@ -435,7 +435,7 @@ The copy is these files in the `resume` folder of the data folder:
 
 - `scan-programs.jsonl`: one line for every file that has been read. Each line is written to disk as soon as that file is done.
 - `scan-listing.jsonl`: listing progress inside the top level folder being listed, written every few seconds. Each line is one folder or file found.
-- `scan-state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed in full, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, and the elapsed time.
+- `scan-state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed in full, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, the last-write time of each folder that was listed, and the elapsed time.
 
 An older version of Program Finder looks only for `state.json`, `programs.jsonl` and `listing.jsonl`. Those names are still read when the saved scan was written by that older version and has not yet been resumed. The first resume writes the new names and removes the old ones, so the older version cannot load or replace the saved scan.
 
@@ -448,7 +448,7 @@ When you resume:
 - A file that is already saved is never read twice.
 - The counts of subfolders and files start from what was already listed, including a top level folder that was only partly listed, so nothing is counted twice.
 - Folders that could not be read and entries skipped on purpose in the earlier part of the scan are kept. A skipped entry that is met again is counted once.
-- On a local drive, each directory already listed is listed again by names and attributes, without reading version info. That includes a subfolder that held no program file. On a network share that listing would be slow, so a listed directory is listed again only when its modified time has changed. A file or folder added or renamed since then is picked up. A recorded file that is gone is dropped, and its row is not kept. A folder that cannot be listed is recorded as unreadable, the same way a new scan would record it. A saved scan from an older version has no list of the directories that were listed. On resume, the directories under each listed top level folder are found by their names, and the same local or network check is then applied. A removed empty subfolder is reflected in the subfolder count.
+- On a local drive, each directory already listed is listed again by names and attributes, without reading version info. That includes a subfolder that held no program file. On a network share that listing would be slow, so a listed directory is listed again only when its modified time has changed. A file or folder added or renamed since then is picked up. A recorded file that is gone is dropped, and its row is not kept. A folder that cannot be listed is recorded as unreadable, the same way a new scan would record it. A saved scan from an older version has no list of the directories that were listed. On resume, the directories under each listed top level folder are found by their names, and the same local or network check is then applied. A removed empty subfolder is reflected in the subfolder count. While those folders are checked, the status lines show `Checking 12 of 564 top level folders` and the folder being checked. Folder times read during that check are saved, so a later resume can use the network rule. A saved scan that has no folder times still has to find the directories by name on this resume.
 
 A version older than this one does not look at the new file names. It offers nothing to resume, and a new scan in that older version writes `state.json` and `programs.jsonl` beside the newer files without changing them. Use this version, or a later one, to carry the saved scan on.
 
@@ -471,8 +471,8 @@ A scan has two steps. Step 1 lists every matching file in every folder. Step 2 o
 
 From top to bottom, the lines under the tick boxes are:
 
-1. How many top level folders were found, for example `40 top level folders found`.
-2. How many are finished and which step the scan is in, for example `12 of 40 top level folders finished` followed by `Step 1 of 2: listing files` or `Step 2 of 2: reading version info` and a count.
+1. How many top level folders were found, for example `40 top level folders found`. A resumed scan shows that saved total from the start, not `0 top level folders found`.
+2. How many are finished and which step the scan is in, for example `12 of 40 top level folders finished` followed by `Step 1 of 2: listing files` or `Step 2 of 2: reading version info` and a count. A resumed scan first checks the folders that were already listed. Line 2 then reads `Checking 12 of 40 top level folders`, and the count moves as the check proceeds.
 3. `Scanning now:` and the folder being worked on. A long path has its middle replaced by `…`. In step 2 several files are read at once, all inside one top level folder, and the line shows the folder of the file that finished most recently.
 4. Detail for the top level folder being worked on. In step 1: its name, its place in the list, and the subfolders and files found in it so far. In step 2: how many subfolders it has and how many of its files have been read.
 5. `Totals so far:` during step 1 and `Totals:` after it: subfolders and files of each type.
@@ -497,7 +497,7 @@ The estimate is a guess based on how fast the scan has gone so far.
 - In step 1 it is based on top level folders listed per second. It covers the rest of step 1 only, and reads `About 6 minutes to finish listing files. Reading time is not known yet`.
 - In step 2 it is based on files read per second, and reads `About 25 minutes remaining`.
 
-It shows `Estimating time remaining…` until the current step has run for 15 seconds and has listed at least 3 top level folders in step 1, or read at least 20 files in step 2. A resumed scan starts the estimate again.
+It shows `Estimating time remaining…` until the current step has run for 15 seconds and has listed at least 3 top level folders in step 1, or read at least 20 files in step 2. A resumed scan starts the estimate again. While a resume is checking folders that were already listed, the line reads `The time estimate starts after this check.`
 
 The speed used is half the average for the whole step and half the average for the last minute and a half, so one slow file does not swing it. The figure is rounded to whole minutes, to 5 minutes above 10 minutes and to 10 minutes above an hour. Under 45 seconds it reads `less than a minute`. Paused time is not counted, and the estimate does not change while the scan is paused.
 

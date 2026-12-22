@@ -163,6 +163,8 @@ public sealed class ScanResume
     public DateTimeOffset? StartedAt { get; init; }
     public IReadOnlyList<string> DiscoveryErrors { get; init; } = [];
     public IReadOnlyList<SkippedEntry> SkippedEntries { get; init; } = [];
+    /// <summary>Listing inside a top level folder that had not finished when the scan stopped.</summary>
+    public ScanListingProgress? PartialListing { get; init; }
 }
 
 public sealed class ScanResumeFolder

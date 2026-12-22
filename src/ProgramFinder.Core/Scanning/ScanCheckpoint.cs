@@ -109,9 +109,13 @@ public sealed class ScanCheckpoint : IDisposable
 {
     public const string StateFileName = "state.json";
     public const string ProgramsFileName = "programs.jsonl";
+    public const string ListingFileName = ScanListingJournal.FileName;
 
     /// <summary>The newest format of state.json this version reads. A file with a higher number is left alone.</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
+
+    /// <summary>How often listing progress inside a top level folder is written. A hard stop loses at most this much listing, plus one torn line.</summary>
+    public static TimeSpan ListingSaveInterval { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>How the name of a folder holding saved scan files that were moved out of the way starts.</summary>
     public const string SetAsidePrefix = "set-aside-";
@@ -138,8 +142,10 @@ public sealed class ScanCheckpoint : IDisposable
     private ScanCheckpointState? _state;
     private FileStream? _programs;
     private StreamWriter? _writer;
+    private ScanListingJournal? _listing;
     private int _pendingStateFiles;
     private long _lastStateTick;
+    private long _lastListingTick;
     private bool _disposed;
 
     public ScanCheckpoint(string directory)
@@ -177,7 +183,9 @@ public sealed class ScanCheckpoint : IDisposable
             return new SavedScanInfo { Status = SavedScanStatus.Newer, Directory = directory, SchemaVersion = temp.SchemaVersion };
 
         // A torn state.json.tmp on its own is a scan that never got as far as saving anything.
-        var leftBehind = main.Outcome == StateFile.Damaged || HasContent(Path.Combine(directory, ProgramsFileName));
+        var leftBehind = main.Outcome == StateFile.Damaged
+            || HasContent(Path.Combine(directory, ProgramsFileName))
+            || ScanListingJournal.HasContent(directory);
         return new SavedScanInfo { Status = leftBehind ? SavedScanStatus.Unreadable : SavedScanStatus.None, Directory = directory };
     }
 
@@ -194,6 +202,7 @@ public sealed class ScanCheckpoint : IDisposable
             return null;
         var scannedAt = state.FinishedAt ?? (state.StartedAt == default ? null : state.StartedAt);
         var programs = ReadPrograms(Path.Combine(saved.Directory, ProgramsFileName), scannedAt);
+        ApplyListing(state, saved.Directory);
         return new ScanCheckpointSnapshot { State = state, Programs = programs, StateFromTemp = saved.StateFromTemp };
     }
 
@@ -222,6 +231,8 @@ public sealed class ScanCheckpoint : IDisposable
         }
 
         checkpoint._lastStateTick = Environment.TickCount64;
+        checkpoint._lastListingTick = Environment.TickCount64;
+        checkpoint.OpenListing();
         return checkpoint;
     }
 
@@ -231,7 +242,7 @@ public sealed class ScanCheckpoint : IDisposable
     /// </summary>
     public static string? SetAside(string directory, DateTimeOffset now)
     {
-        string[] names = [ProgramsFileName, StateFileName, StateFileName + ".tmp"];
+        string[] names = [ProgramsFileName, StateFileName, StateFileName + ".tmp", ListingFileName];
         var present = names.Where(name => File.Exists(Path.Combine(directory, name))).ToList();
         if (present.Count == 0)
             return null;
@@ -285,6 +296,9 @@ public sealed class ScanCheckpoint : IDisposable
 
             _programs = programs;
             _writer = new StreamWriter(programs, Utf8);
+            OpenListing();
+            _listing!.StartNew();
+            _lastListingTick = Environment.TickCount64;
         }
     }
 
@@ -300,9 +314,8 @@ public sealed class ScanCheckpoint : IDisposable
             _programs?.Flush(flushToDisk: true);
             _readPaths.Add(Normalize(record.FullPath));
             _state.SavedFileCount++;
-            _pendingStateFiles++;
-            if (StateDue())
-                WriteStateAtomic();
+            // programs.jsonl already holds the row. Rewriting state.json here grew with every file
+            // found so far, so the state is written at folder boundaries, on Flush, and on Finish.
         }
     }
 
@@ -325,8 +338,94 @@ public sealed class ScanCheckpoint : IDisposable
             _state.DiscoveryErrors = discoveryErrors.ToList();
             if (skipped != null)
                 _state.SkippedEntries = skipped.ToList();
+            ListingDone(folder.Path, folder.IsRootFiles);
             WriteStateAtomic();
             _pendingStateFiles = 0;
+        }
+    }
+
+    public void NoteCensus(ScanCensus census, IReadOnlyList<string> discoveryErrors, IReadOnlyList<SkippedEntry>? skipped = null)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _state == null)
+                return;
+            ApplyCensus(census);
+            _state.DiscoveryErrors = discoveryErrors.ToList();
+            if (skipped != null)
+                _state.SkippedEntries = skipped.ToList();
+            ListingEvent(new ScanListingEvent { Kind = "census", CensusKnown = census.Known, TopLevelFolderCount = census.TopLevelFolderCount });
+            FlushListing(force: true);
+            WriteStateAtomic();
+        }
+    }
+
+    public void ListingFolder(string path, int hops, bool isRootFiles)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "folder", Path = Normalize(path), Hops = hops, IsRootFiles = isRootFiles });
+            FlushListing(force: true);
+        }
+    }
+
+    public void ListingEnter(string path, int hops)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "enter", Path = Normalize(path), Hops = hops });
+            FlushListing(force: false);
+        }
+    }
+
+    public void ListingFile(string path)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "file", Path = path });
+            FlushListing(force: false);
+        }
+    }
+
+    public void ListingChild(string path, int hops)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "child", Path = path, Hops = hops });
+            FlushListing(force: false);
+        }
+    }
+
+    public void ListingIdentity(string identity)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "identity", Identity = identity });
+        }
+    }
+
+    public void ListingSkip(SkippedEntry entry)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "skip", Skipped = entry });
+        }
+    }
+
+    public void ListingError(string error)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "error", Error = error });
+        }
+    }
+
+    public void ListingDirectoryListed(string path)
+    {
+        lock (_gate)
+        {
+            ListingEvent(new ScanListingEvent { Kind = "listed", Path = Normalize(path) });
+            FlushListing(force: false);
         }
     }
 
@@ -396,6 +495,7 @@ public sealed class ScanCheckpoint : IDisposable
                 return;
             _writer?.Flush();
             _programs?.Flush(flushToDisk: true);
+            FlushListing(force: true);
             WriteStateAtomic();
             _pendingStateFiles = 0;
         }
@@ -403,7 +503,7 @@ public sealed class ScanCheckpoint : IDisposable
 
     /// <summary>
     /// The folders that could not be read and the entries skipped on purpose, as last saved. During a
-    /// scan that is as of the last top level folder listed.
+    /// scan that is as of the last listing save.
     /// </summary>
     public (List<string> DiscoveryErrors, List<SkippedEntry> SkippedEntries) LeftOutSoFar()
     {
@@ -448,6 +548,7 @@ public sealed class ScanCheckpoint : IDisposable
                 RootFilesComplete = _state.RootFilesReadComplete,
                 ReadFilePaths = _readPaths.ToList(),
                 DiscoveredFolders = folders,
+                PartialListing = ScanListingJournal.Replay(_directory, _state.RootPath, _state.StartedAt, ListedPaths(_state)),
                 CensusKnown = _state.CensusKnown,
                 TopLevelFolderCount = _state.TopLevelFolderCount,
                 SubfolderCount = _state.SubfolderCount,
@@ -470,6 +571,8 @@ public sealed class ScanCheckpoint : IDisposable
                 return;
             _disposed = true;
             CloseWriter();
+            _listing?.Dispose();
+            _listing = null;
         }
     }
 
@@ -526,6 +629,70 @@ public sealed class ScanCheckpoint : IDisposable
             return null;
         }
     }
+
+    private void OpenListing()
+    {
+        _listing ??= new ScanListingJournal(_directory);
+        _listing.OpenAppending();
+    }
+
+    private void ListingEvent(ScanListingEvent item) => _listing?.Append(item);
+
+    private void ListingDone(string path, bool isRootFiles)
+    {
+        ListingEvent(new ScanListingEvent { Kind = "done", Path = isRootFiles ? path : Normalize(path), IsRootFiles = isRootFiles });
+        FlushListing(force: true);
+    }
+
+    private void FlushListing(bool force)
+    {
+        if (_listing == null)
+            return;
+        var now = Environment.TickCount64;
+        if (!force && now - _lastListingTick < ListingSaveInterval.TotalMilliseconds)
+            return;
+        _listing.Flush();
+        _lastListingTick = now;
+    }
+
+    private static void ApplyListing(ScanCheckpointState state, string directory)
+    {
+        var progress = ScanListingJournal.Replay(directory, state.RootPath, state.StartedAt, ListedPaths(state));
+        if (progress == null)
+            return;
+        if (progress.IsRootFiles)
+        {
+            if (state.Folders.Any(folder => folder.IsRootFiles && folder.EnumerationComplete))
+                return;
+        }
+        else if (state.Folders.Any(folder => folder.IsTopLevel && folder.EnumerationComplete
+            && string.Equals(Normalize(folder.Path), Normalize(progress.TopLevelPath), StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        state.SubfolderCount += progress.Subfolders;
+        state.ExeCount += progress.Exe;
+        state.MsiCount += progress.Msi;
+        state.MspCount += progress.Msp;
+        state.PackageCount += progress.Packages;
+        foreach (var item in ScanListingJournal.ReadEvents(Path.Combine(directory, ListingFileName)))
+        {
+            if (item.Kind == "error" && !string.IsNullOrWhiteSpace(item.Error) && !state.DiscoveryErrors.Contains(item.Error))
+                state.DiscoveryErrors.Add(item.Error);
+            if (item.Kind == "skip" && item.Skipped != null
+                && !state.SkippedEntries.Any(entry => string.Equals(entry.Path, item.Skipped.Path, StringComparison.OrdinalIgnoreCase)))
+                state.SkippedEntries.Add(item.Skipped);
+            if (item.Kind == "census" && item.CensusKnown)
+            {
+                state.CensusKnown = true;
+                state.TopLevelFolderCount = item.TopLevelFolderCount;
+            }
+        }
+    }
+
+    private static List<string> ListedPaths(ScanCheckpointState state) =>
+        state.Folders.Where(folder => folder.EnumerationComplete && !folder.IsRootFiles).Select(folder => folder.Path).ToList();
 
     private void OpenWriter()
     {

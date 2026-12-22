@@ -38,7 +38,10 @@ public sealed class SoftwareFileScanner
         var census = new Census { Errors = discoveryErrors };
         var entries = new EntryGate(_probe, census.Skipped);
         if (resume != null)
+        {
             entries.Restore(resume.SkippedEntries);
+            entries.RestoreIdentities(resume.PartialListing?.EnteredIdentities);
+        }
         var status = new Status();
         var pace = new ProgressPace(progress);
         status.Phase = "Listing";
@@ -72,7 +75,10 @@ public sealed class SoftwareFileScanner
         }
         catch (OperationCanceledException)
         {
-            census.DropUnfinishedListing();
+            if (census.CountingTopLevel || census.Listing == null)
+                census.DropUnfinishedListing();
+            else
+                checkpoint?.Flush();
             checkpoint?.Finish(true, CensusOf(census), discoveryErrors, DateTimeOffset.Now, census.Skipped);
             return Build(request, started, warnings, discoveryErrors, census, [], cancelled: true);
         }
@@ -400,6 +406,7 @@ public sealed class SoftwareFileScanner
 
         census.Listing = null;
         census.CountingTopLevel = false;
+        checkpoint?.NoteCensus(CensusOf(census), discoveryErrors, census.Skipped);
         status.FolderCount = census.TopLevelFolderCount == 0 && rootFiles.Files.Count > 0
             ? "No top level folders. Files sit directly in the selected folder."
             : ScanStatus.FoldersFound(census.TopLevelFolderCount);
@@ -431,7 +438,7 @@ public sealed class SoftwareFileScanner
                 Path = directory
             };
             census.Listing = folder;
-            Walk(directory, topLevelHops.GetValueOrDefault(directory), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count);
+            Walk(directory, topLevelHops.GetValueOrDefault(directory), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, index, topLevel.Count, checkpoint, listing: null);
             census.Listing = null;
             census.Folders.Add(folder);
             MarkListed(census, folder);
@@ -470,31 +477,75 @@ public sealed class SoftwareFileScanner
         ScanControl? control,
         CancellationToken cancellationToken,
         int index,
-        int total)
+        int total,
+        ScanCheckpoint? checkpoint,
+        ScanListingProgress? listing)
     {
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Stack<(string Path, int Hops)>();
-        pending.Push((rootDirectory, rootHops));
+        if (listing != null)
+        {
+            foreach (var path in listing.ListedDirectories)
+                listed.Add(Normalize(path));
+            foreach (var path in listing.KnownFolders)
+                known.Add(Normalize(path));
+            foreach (var file in listing.Files)
+                seen.Add(Normalize(file));
+            foreach (var item in listing.Pending)
+                pending.Push((item.Path, item.Hops));
+            if (!string.IsNullOrWhiteSpace(listing.ListingDirectory) && !listed.Contains(Normalize(listing.ListingDirectory)))
+                pending.Push((listing.ListingDirectory, listing.ListingHops));
+        }
+        else
+        {
+            pending.Push((rootDirectory, rootHops));
+            known.Add(Normalize(rootDirectory));
+        }
+
+        if (listing == null)
+            checkpoint?.ListingFolder(rootDirectory, rootHops, folder.IsRootFiles);
         while (pending.Count > 0)
         {
             control?.Wait(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var (directory, hops) = pending.Pop();
+            var directoryKey = Normalize(directory);
             status.CurrentFolder = directory;
             status.CurrentIsRoot = false;
             // A folder holding nothing of interest reports nothing below, so report on entering it.
             ReportWalk();
-            IEnumerable<string> listing;
+            if (listed.Contains(directoryKey))
+            {
+                if (!Directory.Exists(directory))
+                    DropMissing(folder, census, directory);
+                continue;
+            }
+            if (!Directory.Exists(directory))
+            {
+                AddError(discoveryErrors, $"{directory}: The folder is no longer there.");
+                checkpoint?.ListingError($"{directory}: The folder is no longer there.");
+                listed.Add(directoryKey);
+                checkpoint?.ListingDirectoryListed(directory);
+                continue;
+            }
+
+            checkpoint?.ListingEnter(directory, hops);
+            IEnumerable<string> entriesInFolder;
             try
             {
-                listing = Directory.EnumerateFileSystemEntries(directory);
+                entriesInFolder = Directory.EnumerateFileSystemEntries(directory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 AddError(discoveryErrors, $"{directory}: {ex.Message}");
+                checkpoint?.ListingError($"{directory}: {ex.Message}");
+                listed.Add(directoryKey);
+                checkpoint?.ListingDirectoryListed(directory);
                 continue;
             }
 
-            foreach (var entry in listing)
+            foreach (var entry in entriesInFolder)
             {
                 control?.Wait(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -505,24 +556,47 @@ public sealed class SoftwareFileScanner
                 {
                     if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
                         continue;
-                    if (!entries.TakeFolder(entry, attributes, hops, out var entryHops))
+                    var childKey = Normalize(entry);
+                    if (known.Contains(childKey) || listed.Contains(childKey))
                     {
+                        if (!listed.Contains(childKey))
+                            pending.Push((entry, hops));
                         ReportWalk();
                         continue;
                     }
 
+                    if (!entries.TakeFolder(entry, attributes, hops, out var entryHops))
+                    {
+                        if (entries.LastSkipped is { } skipped)
+                            checkpoint?.ListingSkip(skipped);
+                        ReportWalk();
+                        continue;
+                    }
+
+                    if (entries.LastIdentity is { } identity)
+                        checkpoint?.ListingIdentity(identity);
+                    known.Add(childKey);
                     folder.Subfolders++;
                     census.SubfolderCount++;
                     pending.Push((entry, entryHops));
+                    checkpoint?.ListingChild(entry, entryHops);
                     ReportWalk();
                     continue;
                 }
 
-                if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes) || !seen.Add(entry))
+                if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes) || !seen.Add(Normalize(entry)))
+                {
+                    if (entries.LastSkipped is { } skippedFile)
+                        checkpoint?.ListingSkip(skippedFile);
                     continue;
+                }
                 AddFile(census, folder, entry);
+                checkpoint?.ListingFile(entry);
                 ReportWalk();
             }
+
+            listed.Add(directoryKey);
+            checkpoint?.ListingDirectoryListed(directory);
         }
 
         void ReportWalk()
@@ -710,6 +784,16 @@ public sealed class SoftwareFileScanner
 
         census.Listing = null;
         census.CountingTopLevel = false;
+        if (resume.PartialListing is { IsRootFiles: false } leftover
+            && !seenTop.Contains(Normalize(leftover.TopLevelPath)))
+        {
+            census.SubfolderCount = Math.Max(0, census.SubfolderCount - leftover.Subfolders);
+            census.Exe = Math.Max(0, census.Exe - leftover.Exe);
+            census.Msi = Math.Max(0, census.Msi - leftover.Msi);
+            census.Msp = Math.Max(0, census.Msp - leftover.Msp);
+            census.Packages = Math.Max(0, census.Packages - leftover.Packages);
+        }
+
         census.TopLevelFolderCount = seenTop.Count;
         // Folders finished in an earlier session are both listed and finished. Only ones still in the
         // scan folder count, so the figure can never pass the total.
@@ -765,7 +849,25 @@ public sealed class SoftwareFileScanner
                 Path = item.WalkPath!
             };
             census.Listing = folder;
-            Walk(item.WalkPath!, pendingHops.GetValueOrDefault(item.WalkPath!), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count);
+            ScanListingProgress? partial = null;
+            if (resume.PartialListing is { IsRootFiles: false } savedPartial
+                && string.Equals(Normalize(savedPartial.TopLevelPath), Normalize(item.WalkPath!), StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(item.WalkPath!))
+            {
+                partial = savedPartial;
+                RestorePartial(folder, census, savedPartial);
+            }
+            else if (resume.PartialListing is { IsRootFiles: false } gone
+                && string.Equals(Normalize(gone.TopLevelPath), Normalize(item.WalkPath!), StringComparison.OrdinalIgnoreCase))
+            {
+                census.SubfolderCount -= gone.Subfolders;
+                census.Exe -= gone.Exe;
+                census.Msi -= gone.Msi;
+                census.Msp -= gone.Msp;
+                census.Packages -= gone.Packages;
+            }
+
+            Walk(item.WalkPath!, pendingHops.GetValueOrDefault(item.WalkPath!), folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, walked, pendingWalk.Count, checkpoint, partial);
             census.Listing = null;
             census.Folders.Add(folder);
             MarkListed(census, folder);
@@ -791,6 +893,53 @@ public sealed class SoftwareFileScanner
         }
 
         return true;
+    }
+
+    private static void DropMissing(FolderWork folder, Census census, string directory)
+    {
+        var prefix = Normalize(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        for (var i = folder.Files.Count - 1; i >= 0; i--)
+        {
+            var file = folder.Files[i];
+            if (!Normalize(file).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !string.Equals(Normalize(file), Normalize(directory), StringComparison.OrdinalIgnoreCase))
+                continue;
+            folder.Files.RemoveAt(i);
+            var extension = Path.GetExtension(file);
+            if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                folder.Exe--;
+                census.Exe--;
+            }
+            else if (extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
+            {
+                folder.Msi--;
+                census.Msi--;
+            }
+            else if (extension.Equals(".msp", StringComparison.OrdinalIgnoreCase))
+            {
+                folder.Msp--;
+                census.Msp--;
+            }
+            else
+            {
+                folder.Packages--;
+                census.Packages--;
+            }
+        }
+    }
+
+    private static void RestorePartial(FolderWork folder, Census census, ScanListingProgress partial)
+    {
+        folder.Subfolders = partial.Subfolders;
+        folder.Exe = partial.Exe;
+        folder.Msi = partial.Msi;
+        folder.Msp = partial.Msp;
+        folder.Packages = partial.Packages;
+        foreach (var file in partial.Files)
+        {
+            if (!string.IsNullOrWhiteSpace(file))
+                folder.Files.Add(file);
+        }
     }
 
     private static FolderWork FromResume(ScanResumeFolder saved, string path)
@@ -1101,6 +1250,21 @@ public sealed class SoftwareFileScanner
         /// <summary>The scan folder. Folders above it are not looked at.</summary>
         public string Root { get; set; } = "";
 
+        public SkippedEntry? LastSkipped { get; private set; }
+
+        public string? LastIdentity { get; private set; }
+
+        public void RestoreIdentities(IEnumerable<string>? identities)
+        {
+            if (identities == null)
+                return;
+            foreach (var identity in identities)
+            {
+                if (!string.IsNullOrWhiteSpace(identity))
+                    _entered.Add(identity);
+            }
+        }
+
         /// <summary>A resumed scan starts with what the earlier session left out. Anything found again is not added twice.</summary>
         public void Restore(IEnumerable<SkippedEntry> earlier)
         {
@@ -1113,6 +1277,7 @@ public sealed class SoftwareFileScanner
 
         public bool TakeFile(string path, FileAttributes attributes)
         {
+            LastSkipped = null;
             var tag = (attributes & FileAttributes.ReparsePoint) != 0 ? _probe.ReparseTag(path) : 0;
             var code = ScanEntryRules.SkipCodeForFile(attributes, tag);
             if (code == null)
@@ -1125,6 +1290,8 @@ public sealed class SoftwareFileScanner
         public bool TakeFolder(string path, FileAttributes attributes, int hops, out int nextHops)
         {
             nextHops = hops;
+            LastSkipped = null;
+            LastIdentity = null;
             if ((attributes & FileAttributes.ReparsePoint) == 0)
                 return true;
             var tag = _probe.ReparseTag(path);
@@ -1139,8 +1306,10 @@ public sealed class SoftwareFileScanner
             }
 
             var identity = _probe.FolderIdentity(path);
+            LastIdentity = identity;
             if (identity == null)
             {
+                LastIdentity = null;
                 if (hops >= MaxUnidentifiedHops)
                 {
                     Skip(path, SkippedEntry.FolderKind, SkipReasonCodes.FolderRepeat, target, SkipReasonCodes.TooManyLinkedFoldersReason);
@@ -1182,16 +1351,19 @@ public sealed class SoftwareFileScanner
 
         private void Skip(string path, string kind, string code, string? target = null, string? reason = null)
         {
+            LastSkipped = null;
+            LastIdentity = null;
             if (!_skippedPaths.Add(Normalize(path)))
                 return;
-            _skipped.Add(new SkippedEntry
+            LastSkipped = new SkippedEntry
             {
                 Path = path,
                 Kind = kind,
                 Code = code,
                 Reason = reason ?? SkipReasonCodes.Reason(code),
                 Target = string.IsNullOrWhiteSpace(target) ? null : target
-            });
+            };
+            _skipped.Add(LastSkipped);
         }
     }
 

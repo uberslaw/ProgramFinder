@@ -90,7 +90,15 @@ public class ChangedFolderTests
 
     [Theory]
     [MemberData(nameof(EmptyFolderCases))]
-    public async Task A_change_in_a_subfolder_that_held_no_program_file_matches_a_fresh_scan(string step, string change)
+    public Task A_change_in_a_subfolder_that_held_no_program_file_matches_a_fresh_scan(string step, string change) =>
+        EmptyFolderChangeMatchesFreshScan(step, change, network: true);
+
+    [Theory]
+    [MemberData(nameof(EmptyFolderCases))]
+    public Task A_local_change_in_a_subfolder_that_held_no_program_file_matches_a_fresh_scan(string step, string change) =>
+        EmptyFolderChangeMatchesFreshScan(step, change, network: false);
+
+    private static async Task EmptyFolderChangeMatchesFreshScan(string step, string change, bool network)
     {
         var root = TestSupport.CreateFolder();
         var store = TestSupport.CreateFolder();
@@ -106,14 +114,13 @@ public class ChangedFolderTests
             File.WriteAllText(Path.Combine(root, "Partial", "Empty", "notes.txt"), "no program");
             Directory.CreateDirectory(Path.Combine(root, "Partial", "EmptyGone"));
             // A UNC root uses the network re-check: a folder is listed again only when its
-            // modified time changed, so a change inside an empty subfolder is the case that
-            // was missed when the queue was built only from program-file parents.
-            var scanRoot = AsNetwork(root);
+            // modified time changed. The local path re-lists every listed directory.
+            var scanRoot = network ? AsNetwork(root) : root;
             await Stop(scanRoot, store, step);
             ApplyEmpty(root, change);
 
             var freshLocal = TestSupport.CreateFolder();
-            var freshRoot = AsNetwork(freshLocal);
+            var freshRoot = network ? AsNetwork(freshLocal) : freshLocal;
             try
             {
                 CopyTree(root, freshLocal);

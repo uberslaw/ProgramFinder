@@ -72,13 +72,45 @@ keywords: crash, closed, power, restart, interrupted, continue
 
 The app saves a scan while it runs, so a scan that was cancelled, or cut off because the app or the PC closed, can be carried on instead of started again.
 
-1. Start Program Finder. If the last scan was cancelled or cut off, a box says `A scan of ... was interrupted` and how many files are already saved.
+1. Start Program Finder. If the last scan was cancelled or cut off, a box says `A scan of ... was interrupted` and how far it got.
 2. Click **Resume** to carry on. Click **Load saved files** to just look at what was saved. Click **Not now** to do neither.
 3. If the box does not appear, open **File** > **Resume unfinished scan**. The menu item is greyed out when there is no unfinished scan.
 
-A resumed scan uses the folder, the file types and the **Read signers** choice of the saved scan, not what is on screen. Files that were already saved are not read again. The status lines start from the folders that were already finished.
+The box says which step the scan stopped in:
+
+- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. Those folders are not listed again.
+- `It stopped in step 2 of 2, reading version info.` It then says how many files are already read and how many top level folders were finished.
+- `It stopped before the top level folders had been counted`. The scan had only just started, so a resume lists the scan folder from the beginning.
+
+A resumed scan uses the folder, the file types and the **Read signers** choice of the saved scan, not what is on screen. Files that were already saved are not read again, and their rows are in the list as soon as the resume starts. The status lines start from the folders that were already finished.
+
+Clicking **Scan** does not carry a scan on. It starts again from the beginning. While an unfinished scan is saved the app asks before it does that. See "When the saved scan is written and when it is replaced".
+
+A saved scan written by an older version of Program Finder can be resumed in a newer one. See "Update Program Finder during a scan".
 
 If you tick **Don't ask again** in that box, the app stops asking at start-up. Use the **File** menu instead. See "Settings" for how to get the question back.
+
+## Update Program Finder during a scan
+keywords: update, upgrade, new version, newer build, install, replace, close, force, kill, task manager, mid-scan, half way
+
+A scan does not have to finish before Program Finder is replaced with a newer version. The saved scan is kept in the data folder, not beside the program, and a newer version reads a saved scan that an older one wrote.
+
+1. Close Program Finder, or let the tool that installs the update close it. There is no need to click **Cancel** or **Pause** first.
+2. Install the newer version.
+3. Start it. When the box says `A scan of ... was interrupted`, click **Resume**. If no box appears, open **File** > **Resume unfinished scan**.
+
+Do not use **Scan** to carry on. **Scan** starts again from the beginning. While an unfinished scan is saved the app asks first: **Resume saved scan** carries the saved scan on, **Start new scan** replaces it, and **Cancel** does neither.
+
+What is done again after the resume depends on the step the scan was in:
+
+- Step 1, listing files: the one top level folder that was being listed is listed again. Folders that were already listed are not.
+- Step 2, reading version info: the files that were being read at that instant are read again. That is seven files at most. Every file whose row had reached the list is kept and is not read again.
+
+This is the same whether the window was closed or the program was ended by force, for example from Task Manager, by an installer that did not wait, or by a power cut. Each row is written to disk as soon as its file has been read, so ending the program by force does not lose rows that were already in the list.
+
+The counts of subfolders and files are worked out from the folders that were listed in full. A saved scan from an older version that was cancelled in step 1 could hold counts that were too high. They are put right when it is loaded.
+
+Close the older version before you resume in the newer one. Only one Program Finder window at a time can write the saved scan. See "When a scan can and cannot be resumed".
 
 ## Load a previous scan or a scan file
 keywords: open, json, pack, last scan, saved
@@ -402,13 +434,20 @@ The copy is two files in the `resume` folder of the data folder:
 
 When you resume:
 
-- A top level folder that was finished is not looked at again.
+- A top level folder that was finished is not looked at again. If the saved scan says a folder was finished but the rows for some of its files are not there, those files are read.
 - A top level folder that was listed but not finished is read from the saved list of its files.
-- A top level folder that had not been listed yet, or that is new, is listed fresh.
+- A top level folder that had not been listed yet, or that is new, is listed fresh. That includes the folder that was being listed when the scan stopped.
 - A file that is already saved is never read twice.
+- The counts of subfolders and files start from the folders that were listed in full, so a folder that is listed again is not counted twice.
 - Folders that could not be read and entries skipped on purpose in the earlier part of the scan are kept. A skipped entry that is met again is counted once.
 
 Because of this, a file added to a folder after that folder was listed is not picked up by a resume. Run a new scan to see it.
+
+If the program is ended by force while a row is being written, the last line of `programs.jsonl` can be cut short. The app skips a cut line when it loads the saved scan, reads that one file again on resume, and writes the next row on a line of its own. The cut line is left in the file.
+
+If `state.json` is missing or damaged and a complete `state.json.tmp` is beside it, the app uses that file instead.
+
+A saved scan written by an older version of Program Finder loads and resumes in a newer one. A saved scan in a newer format than this version knows is not loaded. See "When a scan can and cannot be resumed".
 
 Only one scan is kept. Scans run from the command line are not saved this way.
 
@@ -545,6 +584,16 @@ Replaced:
 
 - when you start a new scan with **Scan** and the folder is found. The previous saved scan is gone from that moment, finished or not. If the folder is not found, the previous saved scan is kept.
 
+If the saved scan is unfinished, the app asks before the new scan starts. The box begins `An unfinished scan of`, names the folder, and says which step the scan stopped in and how far it had got. It warns `A new scan replaces it, and what it saved cannot be brought back.`
+
+- **Resume saved scan** carries the saved scan on. No new scan starts.
+- **Start new scan** starts the new scan, which replaces the saved one.
+- **Cancel** does neither. The saved scan stays as it is.
+
+Pressing Enter in the folder box asks the same question. There is no question when the saved scan finished, or when nothing is saved.
+
+Saved scan files that the app cannot read are never written over. A new scan first moves them into a new folder inside the `resume` folder. Its name is `set-aside-` followed by the date and time. When that scan ends, a line under the status lines says `The saved scan files that could not be read were moved to` and that folder. Nothing is deleted. The same is done for a saved scan written in a newer format than this version knows. Before that scan starts, a box says where the files are and asks `Start a new scan now?`
+
 The app never clears it otherwise. A finished scan stays saved so that **File** > **Load previous scan** can show it. Loading a scan file, comparing, exporting and command line scans do not touch it.
 
 To remove it yourself, see "What is safe to delete".
@@ -560,14 +609,21 @@ A scan can be resumed when all of these are true:
 - you are signed in to the same PC as the same Windows user, because the saved scan is kept in that user's data folder
 - the folder that was being scanned can still be reached
 
+It does not matter how the scan stopped, which step it was in, or whether it was saved by this version of Program Finder or an older one.
+
 A scan cannot be resumed when:
 
 - it finished. Load it with **File** > **Load previous scan** instead.
 - it was run from the command line
 - the files in the `resume` folder were deleted
 - what you have is an exported scan file. A scan file can be loaded, not resumed.
+- the saved files cannot be read. `state.json` is damaged and there is no complete `state.json.tmp` to use in its place, or there are rows with no `state.json` at all.
+- the saved scan was written by a newer Program Finder in a format this version does not know. Use the newer version to carry it on.
+- another Program Finder window is running a scan, or is paused in one. Only one window at a time can write the saved scan. Wait for that scan to end, or close that window.
 
-**File** > **Resume unfinished scan** is greyed out whenever there is nothing to resume.
+In the two cases where the saved files cannot be used, a yellow banner says so when the app starts, and again when you choose **File** > **Load previous scan** or **File** > **Resume unfinished scan**. It gives the folder the files are in. The files are left as they are. See "The app shows an error banner".
+
+**File** > **Resume unfinished scan** is greyed out whenever there is nothing to resume. It stays available when saved files are there that cannot be used, so that choosing it can say where they are.
 
 ## Why some folders and files are skipped
 keywords: skipped, not listed, left out, junction, symlink, symbolic link, shortcut, recycle bin, node_modules, online-only, cloud, onedrive, offline, placeholder, dfs, deduplicated, mounted drive, alias, reparse
@@ -681,11 +737,13 @@ What to do:
 2. When the box says a scan was interrupted, click **Resume**.
 3. If no box appears, open **File** > **Resume unfinished scan**.
 
-The scan carries on with the folders that were not finished. Files that were already saved are not read again.
+The scan carries on with the folders that were not finished. Files that were already saved are not read again, and their rows are in the list straight away.
+
+A little work is done again. If the scan was in step 1, the top level folder that was being listed is listed again. If it was in step 2, the files that were being read at that instant, seven at most, are read again. See "Update Program Finder during a scan".
 
 If **Resume unfinished scan** is greyed out, there is no unfinished scan saved. See "When a scan can and cannot be resumed".
 
-Do not click **Scan** first. A new scan replaces the saved one.
+Do not use **Scan** to carry on. A new scan replaces the saved one. The app asks first while an unfinished scan is saved. Click **Resume saved scan** in that box to carry the saved scan on.
 
 ## The export says nothing matches the filter
 keywords: nothing to export, empty, filter
@@ -785,6 +843,7 @@ Red:
 - `Could not open that scan file.` or `Could not compare those scan files.` The file is not a Program Finder scan file, or it is damaged.
 - `Could not write the pack.` or `Could not write the CSV.` The folder cannot be written to, the file is open in another program, or the check after writing failed. Save somewhere else.
 - `Could not resume the saved scan.` The saved files could not be opened. Try again, or start a new scan.
+- `The saved scan files are in use by another Program Finder window.` That window is running a scan, or is paused in one. Wait for its scan to end, or close that window, then try again. Nothing was changed.
 - `Nothing matches the filter, so there is nothing to export.` Clear the filter box.
 - `This result has no file path to open.` or `Could not open the file location.` Explorer could not be opened for that row.
 - `Could not copy to the clipboard.` Another program is holding the clipboard. Try again.
@@ -797,6 +856,8 @@ Yellow:
 - A count of files or folders that were skipped on purpose, with how many of each kind. It shares one banner with the count above when a scan has both. See "A banner says files or folders were skipped on purpose".
 - `Program Finder is running as administrator.` See "Why a mapped drive looks empty when run as administrator".
 - `There is no saved scan to load.` or `There is no unfinished scan to resume.` Nothing is saved on this PC for this user.
+- `The saved scan on this PC could not be read` and the folder its files are in. It cannot be loaded or resumed. The files are left as they are, and a new scan moves them aside instead of writing over them. See "When the saved scan is written and when it is replaced".
+- `The saved scan on this PC was written by a newer Program Finder` and the folder its files are in. This version does not know that format. Use the newer version to load it or carry it on. The files are left as they are.
 - `This pack was written by a newer Program Finder.` Some details in the file may not show in this version.
 - A message that settings could not be saved. The scan still runs, but the folder and tick boxes will not be remembered.
 
@@ -864,9 +925,11 @@ keywords: resume, state.json, programs.jsonl, checkpoint, resume folder
 The `resume` folder holds the one scan the app has saved.
 
 - `programs.jsonl`: every file read so far, one per line, with all its details.
-- `state.json`: the folder, the options and how far the scan got. A file called `state.json.tmp` can appear for a moment while this is being written.
+- `state.json`: the folder, the options and how far the scan got. A file called `state.json.tmp` can appear for a moment while this is being written. If the program is ended at that moment the file can stay behind. It does no harm, and the next time the saved scan is written it is cleared.
 
 These files are what **File** > **Load previous scan** and **File** > **Resume unfinished scan** use. They can be large after a big scan.
+
+A folder here whose name starts with `set-aside-` holds saved scan files the app could not read and moved out of the way of a new scan. The app does not use them again. See "When the saved scan is written and when it is replaced".
 
 See "How the saved scan and resume work".
 
@@ -887,6 +950,7 @@ Close Program Finder first.
 - `logs\last-scan.log` and `logs\app.log`: safe to delete at any time. They are created again when needed.
 - `settings.json`: safe to delete. The app forgets the last folder and goes back to everything ticked.
 - The `resume` folder: safe to delete if you do not need the saved scan. After that there is no previous scan to load and nothing to resume. Delete the whole folder, not one file from it.
+- A folder inside `resume` whose name starts with `set-aside-`: safe to delete on its own. It holds saved scan files the app could not read, and the app does not use them again.
 - The whole `ProgramFinder` data folder: safe to delete. The app starts as if for the first time.
 
 Do not delete the `resume` folder while a scan is running or paused.

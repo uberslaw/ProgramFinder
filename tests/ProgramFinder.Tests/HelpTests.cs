@@ -462,6 +462,86 @@ public partial class HelpTests
     }
 
     [Fact]
+    public void The_saved_scan_messages_in_the_help_are_the_ones_the_app_writes()
+    {
+        const string resumeTopic = "Resume an unfinished scan after the app was closed";
+        const string replacedTopic = "When the saved scan is written and when it is replaced";
+        const string bannerTopic = "The app shows an error banner";
+        var listing = new ScanCheckpointState
+        {
+            RootPath = @"D:\Software",
+            CensusKnown = true,
+            TopLevelFolderCount = 40,
+            Folders = [new ScanCheckpointFolder { Path = @"D:\Software\Alpha", Name = "Alpha", IsTopLevel = true, EnumerationComplete = true, Files = [@"D:\Software\Alpha\a.exe"] }]
+        };
+        var reading = new ScanCheckpointState
+        {
+            RootPath = @"D:\Software",
+            CensusKnown = true,
+            TopLevelFolderCount = 1,
+            Folders = listing.Folders
+        };
+        var notCounted = new ScanCheckpointState { RootPath = @"D:\Software" };
+        var unfinished = new SavedScanInfo { Status = SavedScanStatus.Ready, Directory = @"C:\Data\resume", State = listing };
+        var unreadable = new SavedScanInfo { Status = SavedScanStatus.Unreadable, Directory = @"C:\Data\resume" };
+        var newer = new SavedScanInfo { Status = SavedScanStatus.Newer, Directory = @"C:\Data\resume", SchemaVersion = ScanCheckpoint.CurrentSchemaVersion + 1 };
+
+        (string Topic, string Quoted, string Written)[] quotes =
+        [
+            (resumeTopic, "It stopped in step 1 of 2, listing files.", SavedScanText.InterruptedPrompt(listing, 0)),
+            (resumeTopic, "It stopped in step 2 of 2, reading version info.", SavedScanText.InterruptedPrompt(reading, 0)),
+            (resumeTopic, "It stopped before the top level folders had been counted", SavedScanText.InterruptedPrompt(notCounted, 0)),
+            (replacedTopic, "An unfinished scan of", SavedScanText.BeforeNewScan(unfinished, 0).Message),
+            (replacedTopic, "A new scan replaces it, and what it saved cannot be brought back.", SavedScanText.BeforeNewScan(unfinished, 0).Message),
+            (replacedTopic, "Start a new scan now?", SavedScanText.BeforeNewScan(unreadable, 0).Message),
+            (replacedTopic, "Start a new scan now?", SavedScanText.BeforeNewScan(newer, 0).Message),
+            (replacedTopic, "The saved scan files that could not be read were moved to", SavedScanText.SetAsideNote(@"C:\Data\resume\set-aside-20261222-093015")),
+            (replacedTopic, ScanCheckpoint.SetAsidePrefix, ScanCheckpoint.SetAsidePrefix),
+            ("Saved scan", ScanCheckpoint.SetAsidePrefix, ScanCheckpoint.SetAsidePrefix),
+            ("What is safe to delete", ScanCheckpoint.SetAsidePrefix, ScanCheckpoint.SetAsidePrefix),
+            (bannerTopic, "The saved scan on this PC could not be read", SavedScanText.Problem(unreadable)!),
+            (bannerTopic, "The saved scan on this PC was written by a newer Program Finder", SavedScanText.Problem(newer)!),
+            (bannerTopic, "The saved scan files are in use by another Program Finder window.", ScanCheckpoint.InUseMessage)
+        ];
+        foreach (var (title, quoted, written) in quotes)
+        {
+            Assert.True(Literals(Topic(title)).Contains(quoted), $"'{title}' no longer quotes '{quoted}'.");
+            Assert.True(written.Contains(quoted, StringComparison.Ordinal), $"'{title}' quotes '{quoted}', but the app writes: {written}");
+        }
+
+        // Both messages about files that cannot be used say where the files are, as the help promises.
+        Assert.Contains(@"C:\Data\resume", SavedScanText.Problem(unreadable)!, StringComparison.Ordinal);
+        Assert.Contains(@"C:\Data\resume", SavedScanText.Problem(newer)!, StringComparison.Ordinal);
+        Assert.Contains(@"D:\Software", SavedScanText.BeforeNewScan(unfinished, 0).Message, StringComparison.Ordinal);
+
+        // The buttons of the box that asks before a new scan, named in the help and in the question itself.
+        var box = XDocument.Load(Path.Combine(RepoRoot(), "src", "ProgramFinder.App", "NewScanPromptWindow.xaml"));
+        var buttons = box.Descendants()
+            .Where(element => element.Name.LocalName == "Button")
+            .Select(element => (string?)element.Attribute("Content"))
+            .ToList();
+        Assert.Equal([SavedScanText.ResumeInsteadCaption, SavedScanText.StartNewCaption, "Cancel"], buttons);
+        Assert.Contains(SavedScanText.ResumeInsteadCaption, SavedScanText.BeforeNewScan(unfinished, 0).Message, StringComparison.Ordinal);
+        var named = Topic(replacedTopic).Blocks
+            .SelectMany(block => block.Inlines)
+            .Where(inline => inline.Style == HelpInlineStyle.UiName)
+            .Select(inline => inline.Text)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains(SavedScanText.ResumeInsteadCaption, named);
+        Assert.Contains(SavedScanText.StartNewCaption, named);
+
+        // The help says Enter in the folder box asks the same question: the key goes through the Scan button's own handler.
+        var window = File.ReadAllText(Path.Combine(RepoRoot(), "src", "ProgramFinder.App", "MainWindow.xaml.cs"));
+        Assert.Contains("Scan_Click(sender, e);", window, StringComparison.Ordinal);
+        Assert.Contains("SavedScanText.BeforeNewScan(", window, StringComparison.Ordinal);
+
+        // At most seven files are being read at any instant: six at a time, and one installer database.
+        var update = Topic("Update Program Finder during a scan").PlainText;
+        Assert.Equal(6, new ScanRequest { RootPath = @"D:\Software" }.MaxDegreeOfParallelism);
+        Assert.Contains("seven files at most", update, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_banner_message_in_the_help_is_in_the_code()
     {
         var code = SourceText(Path.Combine(RepoRoot(), "src"));

@@ -93,7 +93,7 @@ public class ResumeTests
                 ]
             });
 
-            Assert.Contains(result.Programs, program => program.FileName == "later.exe");
+            Assert.DoesNotContain(result.Programs, program => program.FileName == "later.exe");
             Assert.Contains(result.Programs, program => program.FileName == "b.exe");
             Assert.DoesNotContain(result.Programs, program => program.FileName == "a.exe");
         }
@@ -177,8 +177,8 @@ public class ResumeTests
                 ]
             });
 
-            Assert.Equal(2, result.Programs.Count);
-            Assert.Contains(result.Programs, program => program.FileName == "later.exe");
+            Assert.Single(result.Programs);
+            Assert.DoesNotContain(result.Programs, program => program.FileName == "later.exe");
             Assert.Contains(result.Programs, program => program.FileName == "b.exe");
             Assert.DoesNotContain(reads, path => path.EndsWith("a.exe", StringComparison.OrdinalIgnoreCase));
         }

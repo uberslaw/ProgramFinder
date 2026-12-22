@@ -184,8 +184,7 @@ public class ListingResumeTests
             again.Dispose();
             Assert.False(resumed.Cancelled);
             var loaded = ScanCheckpoint.TryLoad(store)!;
-            Assert.DoesNotContain(loaded.Programs, record => record.FullPath.Contains(@"\F00\", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(loaded.Programs, record => record.FileName == "new.exe");
+            Assert.DoesNotContain(loaded.Programs, record => record.FileName == "new.exe");
         }
         finally
         {

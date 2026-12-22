@@ -152,14 +152,14 @@ public class ScanProgressCountTests
             });
 
             Assert.Single(result.Programs);
-            Assert.Equal(3, result.TopLevelFolderCount);
+            Assert.Equal(4, result.TopLevelFolderCount);
             Assert.Equal(3, result.TopLevelFoldersFinished);
 
             var counted = updates.Where(item => item.Phase is "Enumerating" or "Reading").ToList();
             Assert.NotEmpty(counted);
             Assert.All(counted, item => Assert.InRange(item.TopLevelFoldersFinished, 2, 3));
             Assert.All(counted, item => Assert.InRange(item.TopLevelFoldersListed, 2, 3));
-            Assert.All(counted, item => Assert.True(item.Fraction >= 0.33, $"The bar went back to {item.Fraction}."));
+            Assert.All(counted, item => Assert.True(item.Fraction >= 0.25, $"The bar went back to {item.Fraction}."));
             AssertCountsAreSound(updates);
         }
         finally

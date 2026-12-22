@@ -159,6 +159,7 @@ public sealed class ScanResume
     public IReadOnlyList<ScanResumeFolder> DiscoveredFolders { get; init; } = [];
     public bool CensusKnown { get; init; }
     public int TopLevelFolderCount { get; init; }
+    public IReadOnlyList<string> TopLevelFolderPaths { get; init; } = [];
     public int SubfolderCount { get; init; }
     public int ExeCount { get; init; }
     public int MsiCount { get; init; }

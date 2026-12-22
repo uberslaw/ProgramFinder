@@ -20,7 +20,7 @@ public class ChangedFolderTests
 
     [Theory]
     [MemberData(nameof(Cases))]
-    public async Task A_change_between_the_stop_and_the_resume_matches_a_fresh_scan(string step, string change)
+    public async Task A_change_between_the_stop_and_the_resume_is_not_picked_up(string step, string change)
     {
         var root = TestSupport.CreateFolder();
         var store = TestSupport.CreateFolder();
@@ -30,42 +30,36 @@ public class ChangedFolderTests
         try
         {
             BuildTree(root);
+            var uninterrupted = await Scan(root);
             await Stop(root, store, step);
             locked = Apply(root, change);
             Unlock(locked);
 
-            var freshRoot = TestSupport.CreateFolder();
-            try
-            {
-                CopyTree(root, freshRoot);
-                if (change == "folder-unreadable")
-                {
-                    Lock(locked);
-                    locked = Path.Combine(freshRoot, "Listed", "Inner");
-                    Lock(locked);
-                    locked = Path.Combine(root, "Listed", "Inner") + "|" + locked;
-                }
+            var saved = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(saved);
+            var before = Relative(root, saved.Programs);
+            var again = ScanCheckpoint.OpenAppending(saved, store);
+            var resumed = await new SoftwareFileScanner().ScanAsync(
+                Request(root), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
+            again.Dispose();
 
-                var fresh = await Scan(freshRoot, store: null, probe: null);
-                var saved = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(saved);
-                var again = ScanCheckpoint.OpenAppending(saved, store);
-                var resumed = await new SoftwareFileScanner().ScanAsync(
-                    Request(root), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
-                again.Dispose();
-
-                Assert.False(resumed.Cancelled);
-                var loaded = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(loaded);
-                Assert.Equal(Relative(freshRoot, fresh.Programs), Relative(root, loaded.Programs));
-                Assert.Equal(fresh.SubfolderCount, resumed.SubfolderCount);
-                Assert.Equal(fresh.ExeCount, resumed.ExeCount);
-                Assert.Equal(fresh.TopLevelFolderCount, resumed.TopLevelFolderCount);
-                Assert.Equal(fresh.DiscoveryErrors.Count > 0, resumed.DiscoveryErrors.Count > 0);
-            }
-            finally
+            Assert.False(resumed.Cancelled);
+            var loaded = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(loaded);
+            var after = Relative(root, loaded.Programs.Where(record => string.IsNullOrWhiteSpace(record.ReadError)));
+            foreach (var path in before)
+                Assert.Contains(path, after);
+            Assert.DoesNotContain(after, path => path.Contains("added.exe", StringComparison.OrdinalIgnoreCase)
+                || path.Contains("added-partial.exe", StringComparison.OrdinalIgnoreCase)
+                || path.Contains(@"\Added\", StringComparison.OrdinalIgnoreCase)
+                || path.Contains("RenamedInner", StringComparison.OrdinalIgnoreCase));
+            if (change is "file-added" or "folder-added")
+                Assert.Equal(Relative(root, uninterrupted.Programs), after);
+            if (change == "file-removed")
             {
-                TestSupport.DeleteFolder(freshRoot);
+                // A file already saved stays on the list even if it was removed while the scan was stopped.
+                foreach (var path in before)
+                    Assert.Contains(path, Relative(root, loaded.Programs));
             }
         }
         finally
@@ -90,15 +84,15 @@ public class ChangedFolderTests
 
     [Theory]
     [MemberData(nameof(EmptyFolderCases))]
-    public Task A_change_in_a_subfolder_that_held_no_program_file_matches_a_fresh_scan(string step, string change) =>
-        EmptyFolderChangeMatchesFreshScan(step, change, network: true);
+    public Task A_change_in_a_subfolder_that_held_no_program_file_is_not_picked_up(string step, string change) =>
+        EmptyFolderChangeIsIgnored(step, change, network: true);
 
     [Theory]
     [MemberData(nameof(EmptyFolderCases))]
-    public Task A_local_change_in_a_subfolder_that_held_no_program_file_matches_a_fresh_scan(string step, string change) =>
-        EmptyFolderChangeMatchesFreshScan(step, change, network: false);
+    public Task A_local_change_in_a_subfolder_that_held_no_program_file_is_not_picked_up(string step, string change) =>
+        EmptyFolderChangeIsIgnored(step, change, network: false);
 
-    private static async Task EmptyFolderChangeMatchesFreshScan(string step, string change, bool network)
+    private static async Task EmptyFolderChangeIsIgnored(string step, string change, bool network)
     {
         var root = TestSupport.CreateFolder();
         var store = TestSupport.CreateFolder();
@@ -113,37 +107,35 @@ public class ChangedFolderTests
             Directory.CreateDirectory(Path.Combine(root, "Partial", "Empty"));
             File.WriteAllText(Path.Combine(root, "Partial", "Empty", "notes.txt"), "no program");
             Directory.CreateDirectory(Path.Combine(root, "Partial", "EmptyGone"));
-            // A UNC root uses the network re-check: a folder is listed again only when its
-            // modified time changed. The local path re-lists every listed directory.
             var scanRoot = network ? AsNetwork(root) : root;
             await Stop(scanRoot, store, step);
             ApplyEmpty(root, change);
 
-            var freshLocal = TestSupport.CreateFolder();
-            var freshRoot = network ? AsNetwork(freshLocal) : freshLocal;
-            try
-            {
-                CopyTree(root, freshLocal);
-                var fresh = await Scan(freshRoot, store: null, probe: null);
-                var saved = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(saved);
-                var again = ScanCheckpoint.OpenAppending(saved, store);
-                var resumed = await new SoftwareFileScanner().ScanAsync(
-                    Request(scanRoot), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
-                again.Dispose();
+            var saved = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(saved);
+            var listedDone = saved.State.Folders.Any(folder =>
+                folder.EnumerationComplete
+                && folder.Path.EndsWith("Listed", StringComparison.OrdinalIgnoreCase));
+            var partialDone = saved.State.Folders.Any(folder =>
+                folder.EnumerationComplete
+                && folder.Path.EndsWith("Partial", StringComparison.OrdinalIgnoreCase));
+            var again = ScanCheckpoint.OpenAppending(saved, store);
+            var resumed = await new SoftwareFileScanner().ScanAsync(
+                Request(scanRoot), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
+            again.Dispose();
 
-                Assert.False(resumed.Cancelled);
-                var loaded = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(loaded);
-                Assert.Equal(Relative(freshRoot, fresh.Programs), Relative(scanRoot, loaded.Programs));
-                Assert.Equal(fresh.SubfolderCount, resumed.SubfolderCount);
-                Assert.Equal(fresh.ExeCount, resumed.ExeCount);
-                Assert.Equal(fresh.TopLevelFolderCount, resumed.TopLevelFolderCount);
-            }
-            finally
+            Assert.False(resumed.Cancelled);
+            var loaded = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(loaded);
+            if (listedDone)
             {
-                TestSupport.DeleteFolder(freshLocal);
+                Assert.DoesNotContain(loaded.Programs, record =>
+                    record.FileName is "in-empty.exe" or "nested.exe"
+                    && record.FullPath.Contains("Listed", StringComparison.OrdinalIgnoreCase));
             }
+
+            if (partialDone)
+                Assert.DoesNotContain(loaded.Programs, record => record.FileName is "in-empty-partial.exe" or "nested-partial.exe");
         }
         finally
         {
@@ -156,7 +148,7 @@ public class ChangedFolderTests
     [Theory]
     [InlineData("file-in-empty")]
     [InlineData("empty-removed")]
-    public async Task An_older_saved_scan_with_no_directory_list_still_matches_a_fresh_scan(string change)
+    public async Task An_older_saved_scan_with_no_directory_list_does_not_walk_listed_folders(string change)
     {
         var root = TestSupport.CreateFolder();
         var store = TestSupport.CreateFolder();
@@ -176,31 +168,21 @@ public class ChangedFolderTests
             DropDirectoryList(store);
             ApplyEmpty(root, change);
 
-            var freshLocal = TestSupport.CreateFolder();
-            var freshRoot = AsNetwork(freshLocal);
-            try
-            {
-                CopyTree(root, freshLocal);
-                var fresh = await Scan(freshRoot, store: null, probe: null);
-                var saved = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(saved);
-                Assert.Empty(saved.State.DirectoryWriteTicks);
-                var again = ScanCheckpoint.OpenAppending(saved, store);
-                var resumed = await new SoftwareFileScanner().ScanAsync(
-                    Request(scanRoot), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
-                again.Dispose();
+            var listed = new List<string>();
+            var saved = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(saved);
+            Assert.Empty(saved.State.DirectoryWriteTicks);
+            var again = ScanCheckpoint.OpenAppending(saved, store);
+            var scanner = new SoftwareFileScanner { OnDirectoryListed = path => listed.Add(path) };
+            var resumed = await scanner.ScanAsync(
+                Request(scanRoot), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
+            again.Dispose();
 
-                Assert.False(resumed.Cancelled);
-                var loaded = ScanCheckpoint.TryLoad(store);
-                Assert.NotNull(loaded);
-                Assert.Equal(Relative(freshRoot, fresh.Programs), Relative(scanRoot, loaded.Programs));
-                Assert.Equal(fresh.SubfolderCount, resumed.SubfolderCount);
-                Assert.Equal(fresh.ExeCount, resumed.ExeCount);
-            }
-            finally
-            {
-                TestSupport.DeleteFolder(freshLocal);
-            }
+            Assert.False(resumed.Cancelled);
+            Assert.Empty(listed);
+            var loaded = ScanCheckpoint.TryLoad(store);
+            Assert.NotNull(loaded);
+            Assert.DoesNotContain(loaded.Programs, record => record.FileName == "in-empty.exe");
         }
         finally
         {
@@ -211,7 +193,7 @@ public class ChangedFolderTests
     }
 
     [Fact]
-    public async Task A_top_level_folder_added_removed_or_renamed_is_picked_up_on_resume()
+    public async Task A_top_level_folder_added_removed_or_renamed_is_not_picked_up_on_resume()
     {
         var root = TestSupport.CreateFolder();
         var store = TestSupport.CreateFolder();
@@ -220,24 +202,24 @@ public class ChangedFolderTests
         try
         {
             BuildTree(root);
+            var uninterrupted = await Scan(root);
             await Stop(root, store, "read");
             Directory.CreateDirectory(Path.Combine(root, "AddedTop"));
             File.WriteAllBytes(Path.Combine(root, "AddedTop", "new.exe"), Stub);
             Directory.Delete(Path.Combine(root, "GoneTop"), recursive: true);
             Directory.Move(Path.Combine(root, "RenameTop"), Path.Combine(root, "RenamedTop"));
 
-            var fresh = await Scan(root, store: null, probe: null);
             var saved = ScanCheckpoint.TryLoad(store)!;
             var again = ScanCheckpoint.OpenAppending(saved, store);
             var resumed = await new SoftwareFileScanner().ScanAsync(
                 Request(root), null, null, CancellationToken.None, resume: again.ToResume(), checkpoint: again);
             again.Dispose();
             var loaded = ScanCheckpoint.TryLoad(store)!;
-            Assert.Equal(Relative(root, fresh.Programs), Relative(root, loaded.Programs));
-            Assert.Equal(fresh.TopLevelFolderCount, resumed.TopLevelFolderCount);
-            Assert.Equal(fresh.SubfolderCount, resumed.SubfolderCount);
-            Assert.DoesNotContain(loaded.Programs, record => record.FullPath.Contains("GoneTop", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(loaded.Programs, record => record.FileName == "new.exe");
+            Assert.DoesNotContain(loaded.Programs, record => record.FileName == "new.exe");
+            Assert.Contains(loaded.Programs, record => record.FullPath.Contains("GoneTop", StringComparison.OrdinalIgnoreCase)
+                || record.ReadError != null);
+            Assert.Equal(uninterrupted.TopLevelFolderCount, resumed.TopLevelFolderCount);
+            Assert.DoesNotContain(loaded.Programs, record => record.FullPath.Contains("RenamedTop", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -370,17 +352,8 @@ public class ChangedFolderTests
         }
     }
 
-    private static void CopyTree(string from, string to)
-    {
-        Directory.CreateDirectory(to);
-        foreach (var directory in Directory.GetDirectories(from, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(directory.Replace(from, to, StringComparison.OrdinalIgnoreCase));
-        foreach (var file in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
-            File.Copy(file, file.Replace(from, to, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static Task<ScanResult> Scan(string root, string? store, EntryProbe? probe) =>
-        new SoftwareFileScanner(probe).ScanAsync(Request(root), null, null, CancellationToken.None, checkpoint: store == null ? null : new ScanCheckpoint(store));
+    private static Task<ScanResult> Scan(string root) =>
+        new SoftwareFileScanner().ScanAsync(Request(root), null, null, CancellationToken.None);
 
     private static void DropDirectoryList(string store)
     {

@@ -403,20 +403,12 @@ public partial class HelpTests
             Read = 1204,
             Total = 9800
         };
-        var checking = new ScanProgress
-        {
-            Phase = "Checking",
-            TopLevelFolderCount = 40,
-            TopLevelFoldersChecked = 12,
-            TopLevelFoldersToCheck = 40
-        };
         var shown = new List<string>
         {
             ScanStatus.FoldersFound(40),
             ScanStatus.FoldersFound(0),
             ScanProgressBoard.FoldersLine(listing),
             ScanProgressBoard.FoldersLine(reading),
-            ScanProgressBoard.FoldersLine(checking),
             ScanProgressBoard.CurrentFolderLine(listing),
             ScanStatus.Totals(5, 1, 2, 3, 4, complete: false),
             ScanStatus.Totals(5, 1, 2, 3, 4, complete: true),
@@ -430,7 +422,6 @@ public partial class HelpTests
         var topic = Topic("What the progress display shows");
         var literals = Literals(topic);
         Assert.Contains(ScanStatus.FoldersFound(40), literals);
-        Assert.Contains(ScanProgressBoard.FoldersLine(checking), literals);
         Assert.Contains(ScanProgressBoard.FinishedLine(12, 40), literals);
         Assert.Contains(ScanProgressBoard.UnreadableLine(3, running: true), literals);
         Assert.Contains(ScanProgressBoard.UnreadableLine(0, running: true), literals);
@@ -470,18 +461,11 @@ public partial class HelpTests
         var listing = board.Update(Listing(10), TimeSpan.FromSeconds(120), paused: false).Remaining;
         board.Update(Reading(0), TimeSpan.FromSeconds(200), paused: false);
         var reading = board.Update(Reading(100), TimeSpan.FromSeconds(300), paused: false).Remaining;
-        var checking = new ScanProgressBoard().Update(
-            new ScanProgress { Phase = "Checking", TopLevelFolderCount = 40, TopLevelFoldersToCheck = 40 },
-            TimeSpan.FromSeconds(5),
-            paused: false).Remaining;
-
         var literals = Literals(Topic("How the time estimate is worked out"));
         Assert.Equal(ScanProgressBoard.EstimatingText, early);
         Assert.Contains(early, literals);
         Assert.Contains(listing, literals);
         Assert.Contains(reading, literals);
-        Assert.Equal(ScanProgressBoard.EstimateAfterCheckText, checking);
-        Assert.Contains(checking, literals);
         Assert.Contains(ScanEta.Describe(TimeSpan.FromSeconds(30))!, literals);
 
         var text = Topic("How the time estimate is worked out").PlainText;
@@ -779,7 +763,7 @@ public partial class HelpTests
             ("A version looks wrong or cut short", "A part longer than five digits is cut short"),
             ("A version looks wrong or cut short", "Only the first four parts are kept"),
             ("How the time estimate is worked out", "Where it is weak"),
-            ("How the saved scan and resume work", "a listed directory is listed again only when its modified time has changed"),
+            ("How the saved scan and resume work", "A file added, renamed, or removed while the scan was stopped is not picked up until a new scan."),
             ("What \"needs a closer look\" means", "There is no way to clear a flag by hand"),
             (SkipTopic, "Links are not followed"),
             (SkipTopic, "through a junction or a symbolic link to a folder is not in the list"),

@@ -51,6 +51,8 @@ public sealed class ScanCheckpointState
     public int MspCount { get; set; }
     public int PackageCount { get; set; }
     public List<string> CompletedFolderPaths { get; set; } = [];
+    /// <summary>Top level folders found when the scan folder was counted. Resume uses this list and does not count them again.</summary>
+    public List<string> TopLevelFolderPaths { get; set; } = [];
     public bool RootFilesReadComplete { get; set; }
     public List<ScanCheckpointFolder> Folders { get; set; } = [];
     public List<string> Warnings { get; set; } = [];
@@ -383,6 +385,17 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
+    public void NoteTopLevelFolders(IReadOnlyList<string> paths)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _state == null)
+                return;
+            _state.TopLevelFolderPaths = paths.Select(Normalize).ToList();
+            WriteStateAtomic();
+        }
+    }
+
     public void ListingFolder(string path, int hops, bool isRootFiles)
     {
         lock (_gate)
@@ -589,6 +602,7 @@ public sealed class ScanCheckpoint : IDisposable
                 PartialListing = ScanListingJournal.Replay(_directory, _state.RootPath, _state.StartedAt, ListedPaths(_state)),
                 CensusKnown = _state.CensusKnown,
                 TopLevelFolderCount = _state.TopLevelFolderCount,
+                TopLevelFolderPaths = _state.TopLevelFolderPaths.ToList(),
                 SubfolderCount = _state.SubfolderCount,
                 ExeCount = _state.ExeCount,
                 MsiCount = _state.MsiCount,
@@ -1034,6 +1048,8 @@ public sealed class ScanCheckpoint : IDisposable
     {
         state.CompletedFolderPaths ??= [];
         state.CompletedFolderPaths.RemoveAll(string.IsNullOrWhiteSpace);
+        state.TopLevelFolderPaths ??= [];
+        state.TopLevelFolderPaths.RemoveAll(string.IsNullOrWhiteSpace);
         state.Folders ??= [];
         state.Folders.RemoveAll(folder => folder == null);
         foreach (var folder in state.Folders)

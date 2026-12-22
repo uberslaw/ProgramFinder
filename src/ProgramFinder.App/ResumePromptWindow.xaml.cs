@@ -13,22 +13,19 @@ public partial class ResumePromptWindow : Window
 {
     private readonly ResumePromptChoice _primaryChoice;
 
-    public ResumePromptWindow(bool interrupted, string root, int fileCount, string? scanDate)
+    /// <param name="question">The words to show. They come from SavedScanText, which tests can reach.</param>
+    public ResumePromptWindow(bool interrupted, string question)
     {
         InitializeComponent();
-        var files = fileCount == 1 ? "1 file" : $"{fileCount:N0} files";
+        BodyText.Text = question;
         if (interrupted)
         {
-            var saved = fileCount == 1 ? "1 file is already saved" : $"{fileCount:N0} files are already saved";
-            BodyText.Text = $"A scan of {root} was interrupted. {saved}. Resume it?";
             PrimaryButton.Content = "Resume";
             SecondaryButton.Content = "Load saved files";
             _primaryChoice = ResumePromptChoice.Resume;
         }
         else
         {
-            var date = string.IsNullOrWhiteSpace(scanDate) ? "unknown" : scanDate;
-            BodyText.Text = $"Load the last scan of {root}? {files}, scan date {date}.";
             PrimaryButton.Content = "Load";
             SecondaryButton.Visibility = Visibility.Collapsed;
             _primaryChoice = ResumePromptChoice.Load;

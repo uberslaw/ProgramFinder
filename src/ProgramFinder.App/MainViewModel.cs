@@ -58,7 +58,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _remainingLabel = "";
     private string _unreadableLine = "";
     private bool _askToLoadLastScan = true;
-    private bool _unfinishedSavedScan;
+    private bool _resumeItemAvailable;
     private bool _liveCensusKnown;
     private int _liveTopLevelFolderCount;
     private int _liveSubfolderCount;
@@ -148,7 +148,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool CanEdit => !IsScanning;
     public bool CanOpen => !IsScanning;
     public bool CanExport => Records.Count > 0;
-    public bool CanResumeSaved => !IsScanning && _unfinishedSavedScan;
+    public bool CanResumeSaved => !IsScanning && _resumeItemAvailable;
     public bool AskToLoadLastScan => _askToLoadLastScan;
     public bool HasFileType => IncludeExe || IncludeMsi || IncludeMsp || IncludePackages;
     public bool HasSelection => Selected != null;
@@ -246,10 +246,37 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void RefreshSavedScan()
     {
-        var state = ScanCheckpoint.TryReadState(ProgramFinderPaths.Resume);
-        _unfinishedSavedScan = state is { Complete: false };
+        var saved = ScanCheckpoint.Examine(ProgramFinderPaths.Resume);
+        // Files that cannot be read keep the menu item alive, so choosing it can say where they are.
+        _resumeItemAvailable = saved.IsUnfinished || SavedScanText.Problem(saved) != null;
         Raise(nameof(CanResumeSaved));
     }
+
+    /// <summary>
+    /// The result of a resumed scan holds only the files read in this session. The log and the
+    /// finished screen are about the whole scan, so they get every row in the list.
+    /// </summary>
+    public ScanResult WithEveryRow(ScanResult result) => new()
+    {
+        RootPath = result.RootPath,
+        StartedAt = result.StartedAt,
+        FinishedAt = result.FinishedAt,
+        Cancelled = result.Cancelled,
+        ReadSignatures = result.ReadSignatures,
+        Extensions = result.Extensions,
+        Warnings = result.Warnings,
+        DiscoveryErrors = result.DiscoveryErrors,
+        SkippedEntries = result.SkippedEntries,
+        CensusKnown = result.CensusKnown,
+        TopLevelFolderCount = result.TopLevelFolderCount,
+        TopLevelFoldersFinished = result.TopLevelFoldersFinished,
+        SubfolderCount = result.SubfolderCount,
+        ExeCount = result.ExeCount,
+        MsiCount = result.MsiCount,
+        MspCount = result.MspCount,
+        PackageCount = result.PackageCount,
+        Programs = Records.ToList()
+    };
 
     public ScanRequest BuildRequest()
     {
@@ -614,7 +641,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         UnreadableLine = ScanProgressBoard.LeftOutLine(state.DiscoveryErrors.Count, state.SkippedEntries.Count, running: false);
         ActivityLine = state.Complete
             ? $"{Records.Count:N0} programs loaded. Use the filter to search this list."
-            : $"{Records.Count:N0} files loaded from an unfinished scan. Resume it from the File menu to continue.";
+            : SavedScanText.LoadedUnfinished(state, Records.Count);
         ProgressMessage = ActivityLine;
         EmptyText = "Choose a software folder and scan, or load a scan file to search it.";
         ScanDateLabel = state.StartedAt == default
@@ -671,7 +698,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CurrentFolderLine = "";
         RemainingLabel = ScanProgressBoard.EstimatingText;
         UnreadableLine = ScanProgressBoard.LeftOutLine(state.DiscoveryErrors.Count, state.SkippedEntries.Count, running: true);
-        ActivityLine = $"{Records.Count:N0} files already saved. Continuing the scan.";
+        ActivityLine = SavedScanText.Continuing(state, Records.Count);
         ProgressMessage = ActivityLine;
         ScanDateLabel = "Scan date " + _scanOrigin.Value.ToLocalTime().ToString("dd/MM/yy");
         ElapsedLabel = "Elapsed " + FormatElapsed(ActiveElapsed);

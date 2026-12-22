@@ -111,7 +111,7 @@
                                Visibility="{Binding IsPaused, Converter={StaticResource BoolVis}}"/>
                 </StackPanel>
             </StackPanel>
-            <TextBlock Text="{Binding StatusNote}" Foreground="{StaticResource Muted}" Margin="0,0,0,4"
+            <TextBlock Text="{Binding StatusNote}" Foreground="{StaticResource Muted}" Margin="0,0,0,4" TextWrapping="Wrap"
                        Visibility="{Binding StatusNote, Converter={StaticResource TextVis}}"/>
             <ProgressBar Height="6" Margin="0,0,0,12" Maximum="100"
                          Value="{Binding ProgressValue, Mode=OneWay}"

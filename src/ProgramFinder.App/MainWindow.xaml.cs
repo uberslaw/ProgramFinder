@@ -109,7 +109,8 @@ public partial class MainWindow : Window
     {
         if (_help == null)
         {
-            var help = new HelpWindow();
+            // Owned, so a request to close the app from outside goes to this window and not to the help.
+            var help = new HelpWindow { Owner = this };
             help.MatchLook(this);
             help.PlaceOver(this);
             help.Closed += (_, _) => _help = null;
@@ -151,9 +152,66 @@ public partial class MainWindow : Window
             return;
         }
 
+        var saved = ScanCheckpoint.Examine(ProgramFinderPaths.Resume);
+        ScanCheckpointSnapshot? snapshot = null;
+        var loadError = "";
+        if (saved.IsUnfinished)
+        {
+            try
+            {
+                snapshot = ScanCheckpoint.TryLoad(saved);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                loadError = ex.Message;
+            }
+        }
+
+        var check = SavedScanText.BeforeNewScan(saved, snapshot?.Programs.Count ?? saved.State?.SavedFileCount ?? 0);
+        if (check.NeedsConfirmation)
+        {
+            var dialog = new NewScanPromptWindow(check) { Owner = this };
+            _prompting = true;
+            try
+            {
+                dialog.ShowDialog();
+            }
+            finally
+            {
+                _prompting = false;
+            }
+
+            if (dialog.Choice == NewScanChoice.Resume)
+            {
+                if (snapshot != null)
+                    await StartResume(snapshot);
+                else
+                    _model.ShowBanner("error", "Could not resume the saved scan. " + loadError);
+                return;
+            }
+
+            if (dialog.Choice != NewScanChoice.StartNew)
+                return;
+        }
+
         _checkpoint?.Dispose();
         _checkpoint = new ScanCheckpoint(ProgramFinderPaths.Resume);
         await RunScan(resume: null, continued: false);
+    }
+
+    /// <summary>Tells the user about saved scan files this version cannot use. False when there is no such problem.</summary>
+    private bool ShowSavedScanProblem(SavedScanInfo saved, bool atStartUp = false)
+    {
+        var problem = SavedScanText.Problem(saved);
+        if (problem == null)
+            return false;
+        // At start-up the warning about running as administrator may already be showing. Neither may hide the other.
+        var text = atStartUp && _model.BannerKind == "warning" && !string.IsNullOrWhiteSpace(_model.BannerText)
+            ? _model.BannerText + " " + problem
+            : problem;
+        _model.ShowBanner("warning", text);
+        _model.RefreshSavedScan();
+        return true;
     }
 
     private async Task RunScan(ScanResume? resume, bool continued)
@@ -172,6 +230,8 @@ public partial class MainWindow : Window
         {
             var result = await _model.ScanAsync(progress, record => _pending.Enqueue(record), _scan.Token, _control, resume, _checkpoint);
             Flush();
+            if (continued)
+                result = _model.WithEveryRow(result);
             if (!string.IsNullOrWhiteSpace(settingsWarning))
                 result.Warnings.Add(settingsWarning);
             ScanLog.TryWrite(result);
@@ -193,6 +253,10 @@ public partial class MainWindow : Window
         finally
         {
             FlushCheckpoint();
+            // Closed here, not when the next scan starts, so another window is free to use the saved scan.
+            _checkpoint?.Dispose();
+            if (_checkpoint?.SetAsideFolder is { } setAside)
+                _model.Note(SavedScanText.SetAsideNote(setAside));
             _control?.Dispose();
             _control = null;
             _model.SetPaused(false);
@@ -240,7 +304,10 @@ public partial class MainWindow : Window
     {
         if (_model.IsScanning)
             return;
-        var snapshot = ScanCheckpoint.TryLoad(ProgramFinderPaths.Resume);
+        var saved = ScanCheckpoint.Examine(ProgramFinderPaths.Resume);
+        if (ShowSavedScanProblem(saved))
+            return;
+        var snapshot = ScanCheckpoint.TryLoad(saved);
         if (snapshot == null)
         {
             _model.ShowBanner("warning", "There is no saved scan to load.");
@@ -253,9 +320,12 @@ public partial class MainWindow : Window
 
     private async void ResumeSaved_Click(object sender, RoutedEventArgs e)
     {
-        if (!_model.CanResumeSaved)
+        if (!_model.CanResumeSaved || _prompting)
             return;
-        var snapshot = ScanCheckpoint.TryLoad(ProgramFinderPaths.Resume);
+        var saved = ScanCheckpoint.Examine(ProgramFinderPaths.Resume);
+        if (ShowSavedScanProblem(saved))
+            return;
+        var snapshot = ScanCheckpoint.TryLoad(saved);
         if (snapshot == null || snapshot.State.Complete)
         {
             _model.ShowBanner("warning", "There is no unfinished scan to resume.");
@@ -280,16 +350,21 @@ public partial class MainWindow : Window
 
     private void PromptForLastScanCore()
     {
+        var saved = ScanCheckpoint.Examine(ProgramFinderPaths.Resume);
+        // Said whether or not the start-up question is switched off: the files are there and cannot be used.
+        if (ShowSavedScanProblem(saved, atStartUp: true))
+            return;
         if (!_model.AskToLoadLastScan)
             return;
-        var snapshot = ScanCheckpoint.TryLoad(ProgramFinderPaths.Resume);
+        var snapshot = ScanCheckpoint.TryLoad(saved);
         if (snapshot == null)
             return;
 
-        var date = snapshot.State.StartedAt == default
-            ? ""
-            : snapshot.State.StartedAt.ToLocalTime().ToString("dd/MM/yy");
-        var dialog = new ResumePromptWindow(!snapshot.State.Complete, snapshot.State.RootPath, snapshot.Programs.Count, date)
+        var interrupted = !snapshot.State.Complete;
+        var question = interrupted
+            ? SavedScanText.InterruptedPrompt(snapshot.State, snapshot.Programs.Count)
+            : SavedScanText.FinishedPrompt(snapshot.State, snapshot.Programs.Count);
+        var dialog = new ResumePromptWindow(interrupted, question)
         {
             Owner = this
         };

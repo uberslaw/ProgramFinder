@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "rootPath": "D:\\Software\\Installers",
+  "extensions": [
+    ".appx",
+    ".appxbundle",
+    ".exe",
+    ".msi",
+    ".msix",
+    ".msixbundle",
+    ".msp"
+  ],
+  "readSignatures": false,
+  "startedAt": "2026-12-22T10:23:00.133202+10:00",
+  "activeElapsedTicks": 30000000,
+  "pausedElapsedTicks": 0,
+  "complete": false,
+  "cancelled": false,
+  "censusKnown": true,
+  "topLevelFolderCount": 6,
+  "subfolderCount": 13,
+  "exeCount": 16,
+  "msiCount": 1,
+  "mspCount": 0,
+  "packageCount": 0,
+  "completedFolderPaths": [
+    "D:\\Software\\Installers\\A1 Vendor One",
+    "D:\\Software\\Installers\\B2 Vendor Two"
+  ],
+  "rootFilesReadComplete": true,
+  "folders": [
+    {
+      "path": "D:\\Software\\Installers",
+      "name": "files in this folder",
+      "isTopLevel": false,
+      "isRootFiles": true,
+      "enumerationComplete": true,
+      "readComplete": true,
+      "subfolders": 0,
+      "exe": 1,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\root-tool.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\A1 Vendor One",
+      "name": "A1 Vendor One",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": true,
+      "subfolders": 3,
+      "exe": 3,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\A1 Vendor One\\Product B\\tool-b.exe",
+        "D:\\Software\\Installers\\A1 Vendor One\\Product A\\v1.0\\helper-a.exe",
+        "D:\\Software\\Installers\\A1 Vendor One\\Product A\\v1.0\\setup-a.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\B2 Vendor Two",
+      "name": "B2 Vendor Two",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": true,
+      "subfolders": 2,
+      "exe": 2,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\B2 Vendor Two\\Release\\app-b2.exe",
+        "D:\\Software\\Installers\\B2 Vendor Two\\Release\\Extras\\extra-b2.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\C3 Vendor Three",
+      "name": "C3 Vendor Three",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": false,
+      "subfolders": 2,
+      "exe": 3,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\C3 Vendor Three\\c3.exe",
+        "D:\\Software\\Installers\\C3 Vendor Three\\Old\\c3-old.exe",
+        "D:\\Software\\Installers\\C3 Vendor Three\\Old\\Older\\c3-older.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\D4 Vendor Four",
+      "name": "D4 Vendor Four",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": false,
+      "subfolders": 3,
+      "exe": 3,
+      "msi": 1,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\D4 Vendor Four\\d4.msi",
+        "D:\\Software\\Installers\\D4 Vendor Four\\Suite\\d4-common.exe",
+        "D:\\Software\\Installers\\D4 Vendor Four\\Suite\\x86\\d4-x86.exe",
+        "D:\\Software\\Installers\\D4 Vendor Four\\Suite\\x64\\d4-x64.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\E5 Vendor Five",
+      "name": "E5 Vendor Five",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": false,
+      "subfolders": 1,
+      "exe": 2,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\E5 Vendor Five\\e5.exe",
+        "D:\\Software\\Installers\\E5 Vendor Five\\Patches\\e5-patch.exe"
+      ]
+    },
+    {
+      "path": "D:\\Software\\Installers\\F6 Vendor Six",
+      "name": "F6 Vendor Six",
+      "isTopLevel": true,
+      "isRootFiles": false,
+      "enumerationComplete": true,
+      "readComplete": false,
+      "subfolders": 2,
+      "exe": 2,
+      "msi": 0,
+      "msp": 0,
+      "packages": 0,
+      "files": [
+        "D:\\Software\\Installers\\F6 Vendor Six\\Tools\\f6-a.exe",
+        "D:\\Software\\Installers\\F6 Vendor Six\\Tools\\f6-b.exe"
+      ]
+    }
+  ],
+  "warnings": [],
+  "discoveryErrors": [],
+  "savedFileCount": 9
+}

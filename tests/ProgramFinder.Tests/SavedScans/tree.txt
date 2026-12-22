@@ -1,0 +1,19 @@
+root-tool.exe
+A1 Vendor One\Product A\v1.0\setup-a.exe
+A1 Vendor One\Product A\v1.0\helper-a.exe
+A1 Vendor One\Product B\tool-b.exe
+B2 Vendor Two\Release\app-b2.exe
+B2 Vendor Two\Release\Extras\extra-b2.exe
+B2 Vendor Two\node_modules\ignored.exe
+C3 Vendor Three\c3.exe
+C3 Vendor Three\Old\c3-old.exe
+C3 Vendor Three\Old\Older\c3-older.exe
+D4 Vendor Four\d4.msi
+D4 Vendor Four\Suite\d4-common.exe
+D4 Vendor Four\Suite\x64\d4-x64.exe
+D4 Vendor Four\Suite\x86\d4-x86.exe
+E5 Vendor Five\e5.exe
+E5 Vendor Five\Patches\e5-patch.exe
+F6 Vendor Six\Tools\f6-a.exe
+F6 Vendor Six\Tools\f6-b.exe
+F6 Vendor Six\Tools\Docs\

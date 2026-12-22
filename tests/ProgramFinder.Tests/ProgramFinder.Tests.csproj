@@ -22,4 +22,8 @@
     <ProjectReference Include="..\..\src\ProgramFinder.Core\ProgramFinder.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="SavedScans\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

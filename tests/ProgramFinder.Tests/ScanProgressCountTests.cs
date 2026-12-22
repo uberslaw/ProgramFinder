@@ -141,6 +141,12 @@ public class ScanProgressCountTests
             {
                 // Gone is finished in the saved scan but no longer exists, so it must not be counted.
                 CompletedFolderPaths = [alpha, beta, Path.Combine(root, "Gone")],
+                ReadFilePaths = [Path.Combine(alpha, "a.exe"), Path.Combine(beta, "b.exe")],
+                DiscoveredFolders =
+                [
+                    new ScanResumeFolder { Path = alpha, Name = "Alpha", IsTopLevel = true, Files = [Path.Combine(alpha, "a.exe")] },
+                    new ScanResumeFolder { Path = beta, Name = "Beta", IsTopLevel = true, Files = [Path.Combine(beta, "b.exe")] }
+                ],
                 CensusKnown = true,
                 TopLevelFolderCount = 4
             });

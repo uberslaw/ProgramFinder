@@ -615,6 +615,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
         };
     }
 
+    /// <summary>Drops rows whose files were gone when the resumed scan re-checked the folders.</summary>
+    public void KeepSavedRows(IReadOnlyList<ProgramRecord> programs)
+    {
+        var keep = new HashSet<string>(programs.Select(program => program.FullPath), StringComparer.OrdinalIgnoreCase);
+        for (var i = Records.Count - 1; i >= 0; i--)
+        {
+            if (!keep.Contains(Records[i].FullPath))
+                Records.RemoveAt(i);
+        }
+
+        UpdateSummary();
+    }
+
     public void LoadSavedScan(ScanCheckpointSnapshot snapshot)
     {
         var state = snapshot.State;

@@ -276,7 +276,12 @@ public partial class MainWindow : Window
             var result = await _model.ScanAsync(progress, record => _pending.Enqueue(record), _scan.Token, _control, resume, _checkpoint);
             Flush();
             if (continued)
+            {
+                var saved = ScanCheckpoint.TryLoad(ProgramFinderPaths.Resume);
+                if (saved != null)
+                    _model.KeepSavedRows(saved.Programs);
                 result = _model.WithEveryRow(result);
+            }
             if (!string.IsNullOrWhiteSpace(settingsWarning))
                 result.Warnings.Add(settingsWarning);
             ScanLog.TryWrite(result);

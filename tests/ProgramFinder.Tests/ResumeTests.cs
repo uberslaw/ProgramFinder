@@ -79,13 +79,23 @@ public class ResumeTests
             var reads = new List<string>();
             var result = await Scan(root, reads, new ScanResume
             {
-                CompletedFolderPaths = [Path.GetFullPath(alpha)]
+                CompletedFolderPaths = [Path.GetFullPath(alpha)],
+                ReadFilePaths = [Path.GetFullPath(saved)],
+                DiscoveredFolders =
+                [
+                    new ScanResumeFolder
+                    {
+                        Path = Path.GetFullPath(alpha),
+                        Name = "Alpha",
+                        IsTopLevel = true,
+                        Files = [saved]
+                    }
+                ]
             });
 
-            Assert.DoesNotContain(result.Programs, program => program.FullPath.StartsWith(alpha, StringComparison.OrdinalIgnoreCase));
-            var program = Assert.Single(result.Programs);
-            Assert.Equal("b.exe", program.FileName);
-            Assert.Equal([Path.GetFullPath(unread)], reads.Select(Path.GetFullPath));
+            Assert.Contains(result.Programs, program => program.FileName == "later.exe");
+            Assert.Contains(result.Programs, program => program.FileName == "b.exe");
+            Assert.DoesNotContain(result.Programs, program => program.FileName == "a.exe");
         }
         finally
         {
@@ -167,9 +177,9 @@ public class ResumeTests
                 ]
             });
 
-            var program = Assert.Single(result.Programs);
-            Assert.Equal("b.exe", program.FileName);
-            Assert.DoesNotContain(reads, path => path.Contains("later.exe", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(2, result.Programs.Count);
+            Assert.Contains(result.Programs, program => program.FileName == "later.exe");
+            Assert.Contains(result.Programs, program => program.FileName == "b.exe");
             Assert.DoesNotContain(reads, path => path.EndsWith("a.exe", StringComparison.OrdinalIgnoreCase));
         }
         finally

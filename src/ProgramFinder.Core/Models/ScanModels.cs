@@ -165,6 +165,10 @@ public sealed class ScanResume
     public IReadOnlyList<SkippedEntry> SkippedEntries { get; init; } = [];
     /// <summary>Listing inside a top level folder that had not finished when the scan stopped.</summary>
     public ScanListingProgress? PartialListing { get; init; }
+    /// <summary>When the saved scan was last written. Folders older than this are not listed again.</summary>
+    public DateTime SavedWriteTimeUtc { get; init; }
+    public IReadOnlyDictionary<string, long> DirectoryWriteTicks { get; init; } =
+        new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class ScanResumeFolder

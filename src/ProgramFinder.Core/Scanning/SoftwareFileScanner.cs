@@ -707,6 +707,10 @@ public sealed class SoftwareFileScanner
             discovered[Normalize(folder.Path)] = folder;
         }
 
+        var writeTicks = new Dictionary<string, long>(resume.DirectoryWriteTicks, StringComparer.OrdinalIgnoreCase);
+        var droppedFiles = new List<string>();
+        var skipUnchanged = IsNetworkRoot(fullRoot);
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pendingWalk = new List<string>();
         var pendingHops = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -762,14 +766,10 @@ public sealed class SoftwareFileScanner
                 var isSaved = discovered.TryGetValue(full, out var saved);
                 // A folder marked finished is believed only while every file listed in it has a saved
                 // record. Whatever is missing is read again from the saved list.
-                if (completed.Contains(full) && (!isSaved || AllRead(saved!, already)))
-                {
-                    finishedEarlier++;
-                    continue;
-                }
-
                 if (isSaved)
                     restored.Add(FromResume(saved!, full));
+                else if (completed.Contains(full))
+                    restored.Add(new FolderWork { Path = full, Name = Path.GetFileName(entry), IsTopLevel = true });
                 else
                     pendingWalk.Add(full);
                 continue;
@@ -792,9 +792,52 @@ public sealed class SoftwareFileScanner
             census.Msi = Math.Max(0, census.Msi - leftover.Msi);
             census.Msp = Math.Max(0, census.Msp - leftover.Msp);
             census.Packages = Math.Max(0, census.Packages - leftover.Packages);
+            foreach (var file in leftover.Files)
+                droppedFiles.Add(file);
+        }
+
+        foreach (var saved in discovered.Values)
+        {
+            var path = Normalize(saved.Path);
+            if (seenTop.Contains(path))
+                continue;
+            census.SubfolderCount = Math.Max(0, census.SubfolderCount - saved.Subfolders);
+            census.Exe = Math.Max(0, census.Exe - saved.Exe);
+            census.Msi = Math.Max(0, census.Msi - saved.Msi);
+            census.Msp = Math.Max(0, census.Msp - saved.Msp);
+            census.Packages = Math.Max(0, census.Packages - saved.Packages);
+            droppedFiles.AddRange(saved.Files);
         }
 
         census.TopLevelFolderCount = seenTop.Count;
+
+        if (rootFiles != null)
+            RecheckListedFolder(rootFiles, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, hops: 0, checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+
+        foreach (var folder in restored)
+            RecheckListedFolder(folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, pendingHops.GetValueOrDefault(folder.Path), checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+
+        if (resume.PartialListing is { IsRootFiles: false } partialStill
+            && seenTop.Contains(Normalize(partialStill.TopLevelPath)))
+            RecheckPartial(partialStill, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+
+        foreach (var path in droppedFiles)
+            already.Remove(Normalize(path));
+        if (droppedFiles.Count > 0)
+            checkpoint?.DropPrograms(droppedFiles);
+
+        restored.RemoveAll(folder =>
+        {
+            var full = Normalize(folder.Path);
+            if (completed.Contains(full) && folder.Files.All(file => already.Contains(Normalize(file))))
+            {
+                finishedEarlier++;
+                return true;
+            }
+
+            return false;
+        });
+
         // Folders finished in an earlier session are both listed and finished. Only ones still in the
         // scan folder count, so the figure can never pass the total.
         census.TopLevelListed = finishedEarlier;
@@ -838,6 +881,7 @@ public sealed class SoftwareFileScanner
                 foreach (var file in item.Restored.Files)
                     seen.Add(Normalize(file));
                 census.Folders.Add(item.Restored);
+                SaveFolder(checkpoint, item.Restored, census, discoveryErrors);
                 continue;
             }
 
@@ -881,6 +925,424 @@ public sealed class SoftwareFileScanner
             status.Fraction = EnumFraction(census.TopLevelListed, census.TopLevelFolderCount);
             status.Discovered = census.Exe + census.Msi + census.Msp + census.Packages;
             Publish(pace, status, census, force: walked == pendingWalk.Count);
+        }
+    }
+
+    private void RecheckListedFolder(
+        FolderWork folder,
+        Census census,
+        EntryGate entries,
+        HashSet<string> seen,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        List<string> droppedFiles,
+        Dictionary<string, long> writeTicks,
+        DateTime savedWriteTimeUtc,
+        int hops,
+        ScanCheckpoint? checkpoint,
+        Status status,
+        ProgressPace pace,
+        ScanControl? control,
+        CancellationToken cancellationToken,
+        bool skipUnchanged)
+    {
+        var known = KnownDirectories(folder);
+        var pendingNew = new List<(string Path, int Hops)>();
+        var queue = new Queue<string>(known);
+        var seenDirs = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
+        while (queue.Count > 0)
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var directory = queue.Dequeue();
+            RecheckDirectory(directory, hops, folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, savedWriteTimeUtc, known, pendingNew, checkpoint, skipUnchanged);
+            foreach (var child in known)
+            {
+                if (seenDirs.Add(child))
+                    queue.Enqueue(child);
+            }
+        }
+
+        if (pendingNew.Count > 0)
+        {
+            var pendingKeys = new HashSet<string>(pendingNew.Select(item => Normalize(item.Path)), StringComparer.OrdinalIgnoreCase);
+            var listing = new ScanListingProgress
+            {
+                TopLevelPath = folder.Path,
+                ListedDirectories = known.Where(path => !pendingKeys.Contains(path)).ToList(),
+                KnownFolders = known.ToList()
+            };
+            foreach (var item in pendingNew)
+                listing.Pending.Add(new ScanListingPending { Path = item.Path, Hops = item.Hops });
+            Walk(folder.Path, hops, folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, 1, 1, checkpoint, listing);
+        }
+
+        if (!skipUnchanged)
+            RecountSubfolders(folder, census);
+    }
+
+    private void RecheckPartial(
+        ScanListingProgress partial,
+        Census census,
+        EntryGate entries,
+        HashSet<string> seen,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        List<string> droppedFiles,
+        Dictionary<string, long> writeTicks,
+        DateTime savedWriteTimeUtc,
+        ScanCheckpoint? checkpoint,
+        Status status,
+        ProgressPace pace,
+        ScanControl? control,
+        CancellationToken cancellationToken,
+        bool skipUnchanged)
+    {
+        var folder = new FolderWork
+        {
+            Path = partial.TopLevelPath,
+            Name = Path.GetFileName(partial.TopLevelPath),
+            IsTopLevel = true,
+            Subfolders = partial.Subfolders,
+            Exe = partial.Exe,
+            Msi = partial.Msi,
+            Msp = partial.Msp,
+            Packages = partial.Packages
+        };
+        foreach (var file in partial.Files)
+            folder.Files.Add(file);
+        var known = new HashSet<string>(partial.KnownFolders.Select(Normalize), StringComparer.OrdinalIgnoreCase);
+        foreach (var path in partial.ListedDirectories)
+            known.Add(Normalize(path));
+        var pendingNew = new List<(string Path, int Hops)>();
+        foreach (var directory in partial.ListedDirectories.ToList())
+        {
+            control?.Wait(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            RecheckDirectory(directory, partial.RootHops, folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, savedWriteTimeUtc, known, pendingNew, checkpoint, skipUnchanged);
+        }
+
+        partial.Files = folder.Files.ToList();
+        partial.Subfolders = folder.Subfolders;
+        partial.Exe = folder.Exe;
+        partial.Msi = folder.Msi;
+        partial.Msp = folder.Msp;
+        partial.Packages = folder.Packages;
+        partial.KnownFolders = known.ToList();
+        foreach (var item in pendingNew)
+        {
+            partial.Pending.Add(new ScanListingPending { Path = item.Path, Hops = item.Hops });
+            partial.ListedDirectories.RemoveAll(path => string.Equals(Normalize(path), Normalize(item.Path), StringComparison.OrdinalIgnoreCase));
+        }
+        _ = status;
+        _ = pace;
+    }
+
+    private void RecheckDirectory(
+        string directory,
+        int hops,
+        FolderWork folder,
+        Census census,
+        EntryGate entries,
+        HashSet<string> seen,
+        HashSet<string> extensions,
+        List<string> discoveryErrors,
+        List<string> droppedFiles,
+        Dictionary<string, long> writeTicks,
+        DateTime savedWriteTimeUtc,
+        HashSet<string> known,
+        List<(string Path, int Hops)> pendingNew,
+        ScanCheckpoint? checkpoint,
+        bool skipUnchanged)
+    {
+        var key = Normalize(directory);
+        if (!Directory.Exists(directory))
+        {
+            DropTree(folder, census, directory, droppedFiles, known);
+            return;
+        }
+
+        if (skipUnchanged && !NeedsRecheck(directory, writeTicks, savedWriteTimeUtc))
+            return;
+
+        IEnumerable<string> entriesInFolder;
+        try
+        {
+            entriesInFolder = Directory.EnumerateFileSystemEntries(directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AddError(discoveryErrors, $"{directory}: {ex.Message}");
+            checkpoint?.ListingError($"{directory}: {ex.Message}");
+            DropFilesUnder(folder, census, directory, droppedFiles);
+            return;
+        }
+
+        var presentFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var presentDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entriesInFolder)
+        {
+            if (!TryGetAttributes(entry, discoveryErrors, out var attributes))
+                continue;
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                if (FileFacts.SkipDirectory(Path.GetFileName(entry)))
+                    continue;
+                if (!entries.TakeFolder(entry, attributes, hops, out var entryHops))
+                {
+                    if (entries.LastSkipped is { } skipped)
+                        checkpoint?.ListingSkip(skipped);
+                    continue;
+                }
+
+                presentDirs.Add(Normalize(entry));
+                if (folder.IsRootFiles)
+                    continue;
+                if (!known.Contains(Normalize(entry)))
+                {
+                    known.Add(Normalize(entry));
+                    if (IsNewDirectory(entry, savedWriteTimeUtc))
+                    {
+                        folder.Subfolders++;
+                        census.SubfolderCount++;
+                        pendingNew.Add((entry, entryHops));
+                    }
+                }
+
+                continue;
+            }
+
+            if (!extensions.Contains(Path.GetExtension(entry)) || !entries.TakeFile(entry, attributes))
+            {
+                if (entries.LastSkipped is { } skippedFile)
+                    checkpoint?.ListingSkip(skippedFile);
+                continue;
+            }
+
+            presentFiles.Add(Normalize(entry));
+            if (seen.Add(Normalize(entry)) && !folder.Files.Any(file => string.Equals(Normalize(file), Normalize(entry), StringComparison.OrdinalIgnoreCase)))
+            {
+                AddFile(census, folder, entry);
+                checkpoint?.ListingFile(entry);
+            }
+        }
+
+        foreach (var file in folder.Files.ToList())
+        {
+            var parent = Path.GetDirectoryName(file);
+            if (parent == null || !string.Equals(Normalize(parent), key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (presentFiles.Contains(Normalize(file)))
+                continue;
+            DropFile(folder, census, file, droppedFiles);
+        }
+
+        foreach (var child in known.ToList())
+        {
+            if (!string.Equals(Normalize(Path.GetDirectoryName(child) ?? ""), key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (presentDirs.Contains(child) || Directory.Exists(child))
+                continue;
+            DropTree(folder, census, child, droppedFiles, known);
+            known.Remove(child);
+        }
+
+        try
+        {
+            writeTicks[key] = Directory.GetLastWriteTimeUtc(directory).Ticks;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static HashSet<string> KnownDirectories(FolderWork folder)
+    {
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Normalize(folder.Path) };
+        foreach (var file in folder.Files)
+        {
+            var parent = Path.GetDirectoryName(file);
+            while (!string.IsNullOrEmpty(parent))
+            {
+                if (!known.Add(Normalize(parent)))
+                    break;
+                if (string.Equals(Normalize(parent), Normalize(folder.Path), StringComparison.OrdinalIgnoreCase))
+                    break;
+                parent = Path.GetDirectoryName(parent);
+            }
+        }
+
+        return known;
+    }
+
+    private void RecountSubfolders(FolderWork folder, Census census)
+    {
+        if (folder.IsRootFiles)
+            return;
+        var counted = 0;
+        var pending = new Stack<string>();
+        pending.Push(folder.Path);
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            IEnumerable<string> children;
+            try
+            {
+                children = Directory.EnumerateDirectories(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                if (FileFacts.SkipDirectory(Path.GetFileName(child)))
+                    continue;
+                FileAttributes attributes;
+                try
+                {
+                    attributes = _probe.Attributes(child);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    var tag = _probe.ReparseTag(child);
+                    var target = ReparseTags.IsLink(tag) || tag == 0 ? _probe.LinkTarget(child) : null;
+                    if (ScanEntryRules.ForFolder(attributes, tag, target) == FolderRule.SkipLink)
+                        continue;
+                }
+
+                counted++;
+                pending.Push(child);
+            }
+        }
+
+        census.SubfolderCount += counted - folder.Subfolders;
+        folder.Subfolders = counted;
+    }
+
+    private static bool IsNewDirectory(string path, DateTime savedWriteTimeUtc)
+    {
+        if (savedWriteTimeUtc == DateTime.MinValue)
+            return true;
+        try
+        {
+            return Directory.GetCreationTimeUtc(path) > savedWriteTimeUtc;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    private static bool IsNetworkRoot(string root)
+    {
+        try
+        {
+            if (root.StartsWith(@"\\", StringComparison.Ordinal))
+                return true;
+            var drive = Path.GetPathRoot(root);
+            return !string.IsNullOrEmpty(drive) && new DriveInfo(drive).DriveType == DriveType.Network;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return root.StartsWith(@"\\", StringComparison.Ordinal);
+        }
+    }
+
+    private static bool NeedsRecheck(string directory, Dictionary<string, long> writeTicks, DateTime savedWriteTimeUtc)
+    {
+        try
+        {
+            var current = Directory.GetLastWriteTimeUtc(directory).Ticks;
+            if (writeTicks.TryGetValue(Normalize(directory), out var stored))
+                return current > stored;
+            if (savedWriteTimeUtc != DateTime.MinValue)
+                return current > savedWriteTimeUtc.Ticks;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    private static void DropFile(FolderWork folder, Census census, string file, List<string> droppedFiles)
+    {
+        var index = folder.Files.FindIndex(item => string.Equals(Normalize(item), Normalize(file), StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+            return;
+        folder.Files.RemoveAt(index);
+        droppedFiles.Add(file);
+        CountRemoved(folder, census, file);
+    }
+
+    private static void DropFilesUnder(FolderWork folder, Census census, string directory, List<string> droppedFiles)
+    {
+        var key = Normalize(directory);
+        var prefix = key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        for (var i = folder.Files.Count - 1; i >= 0; i--)
+        {
+            var file = folder.Files[i];
+            var full = Normalize(file);
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !string.Equals(full, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            folder.Files.RemoveAt(i);
+            droppedFiles.Add(file);
+            CountRemoved(folder, census, file);
+        }
+    }
+
+    private static void DropTree(FolderWork folder, Census census, string directory, List<string> droppedFiles, HashSet<string> known)
+    {
+        var key = Normalize(directory);
+        var prefix = key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        for (var i = folder.Files.Count - 1; i >= 0; i--)
+        {
+            var file = folder.Files[i];
+            var full = Normalize(file);
+            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !string.Equals(full, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            folder.Files.RemoveAt(i);
+            droppedFiles.Add(file);
+            CountRemoved(folder, census, file);
+        }
+
+        var lost = known.Count(path => string.Equals(path, key, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        if (lost == 0)
+            return;
+        folder.Subfolders = Math.Max(0, folder.Subfolders - lost);
+        census.SubfolderCount = Math.Max(0, census.SubfolderCount - lost);
+        known.RemoveWhere(path => string.Equals(path, key, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void CountRemoved(FolderWork folder, Census census, string file)
+    {
+        var extension = Path.GetExtension(file);
+        if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Exe--;
+            census.Exe--;
+        }
+        else if (extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Msi--;
+            census.Msi--;
+        }
+        else if (extension.Equals(".msp", StringComparison.OrdinalIgnoreCase))
+        {
+            folder.Msp--;
+            census.Msp--;
+        }
+        else
+        {
+            folder.Packages--;
+            census.Packages--;
         }
     }
 

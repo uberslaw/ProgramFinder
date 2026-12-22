@@ -78,7 +78,7 @@ The app saves a scan while it runs, so a scan that was cancelled, or cut off bec
 
 The box says which step the scan stopped in:
 
-- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. Those folders are not listed again.
+- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. Those folders are not listed again. The folder that was being listed carries on from the last save.
 - `It stopped in step 2 of 2, reading version info.` It then says how many files are already read and how many top level folders were finished.
 - `It stopped before the top level folders had been counted`. The scan had only just started, so a resume lists the scan folder from the beginning.
 
@@ -103,7 +103,7 @@ Do not use **Scan** to carry on. **Scan** starts again from the beginning. While
 
 What is done again after the resume depends on the step the scan was in:
 
-- Step 1, listing files: the one top level folder that was being listed is listed again. Folders that were already listed are not.
+- Step 1, listing files: listing carries on from the last save inside the top level folder that was being listed. A hard stop loses at most a few seconds of listing. Folders that were already listed are not listed again.
 - Step 2, reading version info: the files that were being read at that instant are read again. That is seven files at most. Every file whose row had reached the list is kept and is not read again.
 
 This is the same whether the window was closed or the program was ended by force, for example from Task Manager, by an installer that did not wait, or by a power cut. Each row is written to disk as soon as its file has been read, so ending the program by force does not lose rows that were already in the list.
@@ -427,18 +427,20 @@ keywords: checkpoint, resume, state.json, programs.jsonl, crash, interrupted
 
 While a scan runs in the window, the app keeps a copy of its progress on this PC, so the work is not lost if the scan is cancelled or cut off.
 
-The copy is two files in the `resume` folder of the data folder:
+The copy is these files in the `resume` folder of the data folder:
 
 - `programs.jsonl`: one line for every file that has been read. Each line is written to disk as soon as that file is done.
-- `state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, and the elapsed time.
+- `listing.jsonl`: listing progress inside the top level folder being listed, written every few seconds. Each line is one folder or file found.
+- `state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed in full, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, and the elapsed time.
 
 When you resume:
 
 - A top level folder that was finished is not looked at again. If the saved scan says a folder was finished but the rows for some of its files are not there, those files are read.
 - A top level folder that was listed but not finished is read from the saved list of its files.
-- A top level folder that had not been listed yet, or that is new, is listed fresh. That includes the folder that was being listed when the scan stopped.
+- A top level folder that was being listed is carried on from the last listing save. Subfolders already listed are not listed again, and files already found are kept.
+- A top level folder that had not been listed yet, or that is new, is listed fresh.
 - A file that is already saved is never read twice.
-- The counts of subfolders and files start from the folders that were listed in full, so a folder that is listed again is not counted twice.
+- The counts of subfolders and files start from what was already listed, including a top level folder that was only partly listed, so nothing is counted twice.
 - Folders that could not be read and entries skipped on purpose in the earlier part of the scan are kept. A skipped entry that is met again is counted once.
 
 Because of this, a file added to a folder after that folder was listed is not picked up by a resume. Run a new scan to see it.
@@ -571,11 +573,13 @@ keywords: checkpoint, written, cleared, deleted, overwrite
 
 `programs.jsonl` gets one more line each time a file has been read.
 
+`listing.jsonl` gets more lines while a top level folder is being listed, and those lines are written to disk every few seconds.
+
 `state.json` is written again:
 
 - when a scan starts and the folder has been found
-- each time a top level folder has been listed, and each time one has been finished
-- after every 20 files read, or when a file is read and 5 seconds have passed, whichever comes first
+- when the top level folders have been counted
+- each time a top level folder has been listed in full, and each time one has been finished
 - when you click **Pause**
 - when the scan finishes, is cancelled or stops with an error
 - when the window is closed
@@ -739,7 +743,9 @@ What to do:
 
 The scan carries on with the folders that were not finished. Files that were already saved are not read again, and their rows are in the list straight away.
 
-A little work is done again. If the scan was in step 1, the top level folder that was being listed is listed again. If it was in step 2, the files that were being read at that instant, seven at most, are read again. See "Update Program Finder during a scan".
+A little work is done again. If the scan was in step 1, listing carries on from the last save, so at most a few seconds of listing are done again. If it was in step 2, the files that were being read at that instant, seven at most, are read again. See "Update Program Finder during a scan".
+
+Closing the window during a scan saves the position and exits. There is no question to answer. The same happens when a person clicks the close button, and when an update asks the window to close.
 
 If **Resume unfinished scan** is greyed out, there is no unfinished scan saved. See "When a scan can and cannot be resumed".
 
@@ -925,6 +931,7 @@ keywords: resume, state.json, programs.jsonl, checkpoint, resume folder
 The `resume` folder holds the one scan the app has saved.
 
 - `programs.jsonl`: every file read so far, one per line, with all its details.
+- `listing.jsonl`: listing progress inside the top level folder being listed. A line cut short by a crash is skipped, and that one entry is found again on resume.
 - `state.json`: the folder, the options and how far the scan got. A file called `state.json.tmp` can appear for a moment while this is being written. If the program is ended at that moment the file can stay behind. It does no harm, and the next time the saved scan is written it is cleared.
 
 These files are what **File** > **Load previous scan** and **File** > **Resume unfinished scan** use. They can be large after a big scan.
@@ -949,7 +956,7 @@ Close Program Finder first.
 
 - `logs\last-scan.log` and `logs\app.log`: safe to delete at any time. They are created again when needed.
 - `settings.json`: safe to delete. The app forgets the last folder and goes back to everything ticked.
-- The `resume` folder: safe to delete if you do not need the saved scan. After that there is no previous scan to load and nothing to resume. Delete the whole folder, not one file from it.
+- The `resume` folder: safe to delete if you do not need the saved scan. After that there is no previous scan to load and nothing to resume. Delete the whole folder, not one file from it. That includes `state.json`, `state.json.tmp`, `programs.jsonl` and `listing.jsonl`.
 - A folder inside `resume` whose name starts with `set-aside-`: safe to delete on its own. It holds saved scan files the app could not read, and the app does not use them again.
 - The whole `ProgramFinder` data folder: safe to delete. The app starts as if for the first time.
 

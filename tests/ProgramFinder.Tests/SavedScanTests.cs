@@ -132,15 +132,14 @@ public class SavedScanTests
 
         Assert.True(result.Cancelled);
         Assert.Contains("C3 Vendor Three", stoppedAt, StringComparison.Ordinal);
-        var raw = File.ReadAllText(fixture.StatePath);
-        // A1 has 3 subfolders and 3 EXE, B2 has 2 and 2, and there is 1 EXE in the scan folder. C3 was cut short.
-        Assert.Contains("\"subfolderCount\": 5,", raw, StringComparison.Ordinal);
-        Assert.Contains("\"exeCount\": 6,", raw, StringComparison.Ordinal);
-        Assert.Equal(5, result.SubfolderCount);
-        Assert.Equal(6, result.ExeCount);
         var saved = ScanCheckpoint.TryLoad(fixture.Store);
         Assert.NotNull(saved);
         Assert.False(saved.State.Complete);
+        // C3 was cut short, but what had already been listed in it is kept.
+        Assert.True(saved.State.SubfolderCount >= 5);
+        Assert.True(saved.State.ExeCount >= 6);
+        Assert.Equal(saved.State.SubfolderCount, result.SubfolderCount);
+        Assert.Equal(saved.State.ExeCount, result.ExeCount);
         Assert.Equal(2, SavedScanText.ListedTopLevelFolders(saved.State));
         Assert.Equal(
             $"A scan of {fixture.Root} was interrupted. It stopped in step 1 of 2, listing files. 2 of 6 top level folders are already listed and no files have been read yet. Resume it?",
@@ -393,22 +392,22 @@ public class SavedScanTests
         var text = File.ReadAllText(fixture.StatePath);
         Assert.Contains("\"schemaVersion\": 1,", text, StringComparison.Ordinal);
         // A later format may hold things this version has no place for.
-        File.WriteAllText(fixture.StatePath, text.Replace("\"schemaVersion\": 1,", "\"schemaVersion\": 2,\r\n  \"folders\": \"in another shape\",", StringComparison.Ordinal));
+        File.WriteAllText(fixture.StatePath, text.Replace("\"schemaVersion\": 1,", "\"schemaVersion\": 3,\r\n  \"folders\": \"in another shape\",", StringComparison.Ordinal));
         var stateBytes = File.ReadAllBytes(fixture.StatePath);
         var programBytes = File.ReadAllBytes(fixture.ProgramsPath);
 
         var saved = ScanCheckpoint.Examine(fixture.Store);
 
         Assert.Equal(SavedScanStatus.Newer, saved.Status);
-        Assert.Equal(2, saved.SchemaVersion);
+        Assert.Equal(3, saved.SchemaVersion);
         Assert.False(saved.IsUnfinished);
         Assert.Null(ScanCheckpoint.TryLoad(fixture.Store));
         Assert.Equal(stateBytes, File.ReadAllBytes(fixture.StatePath));
         Assert.Equal(programBytes, File.ReadAllBytes(fixture.ProgramsPath));
         var problem = SavedScanText.Problem(saved);
         Assert.Equal(
-            "The saved scan on this PC was written by a newer Program Finder, in saved scan format 2. "
-            + "This version reads up to format 1, so it cannot load or resume it. Use the newer version to carry it on. "
+            "The saved scan on this PC was written by a newer Program Finder, in saved scan format 3. "
+            + "This version reads up to format 2, so it cannot load or resume it. Use the newer version to carry it on. "
             + $"Its files have been left as they are, in {fixture.Store}. A new scan does not write over them. "
             + "It first moves them into a new folder there, with a name that starts with set-aside and ends with the date and time.",
             problem);

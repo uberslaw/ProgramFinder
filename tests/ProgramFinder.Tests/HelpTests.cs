@@ -675,6 +675,7 @@ public partial class HelpTests
         [
             ScanCheckpoint.StateFileName,
             ScanCheckpoint.ProgramsFileName,
+            ScanCheckpoint.ListingFileName,
             ScanCheckpoint.StateFileName + ".tmp",
             Path.GetFileName(ProgramFinderPaths.SettingsFile),
             Path.GetFileName(ProgramFinderPaths.LastScanLog),

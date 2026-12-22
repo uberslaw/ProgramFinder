@@ -752,7 +752,7 @@ public partial class HelpTests
             ("A version looks wrong or cut short", "A part longer than five digits is cut short"),
             ("A version looks wrong or cut short", "Only the first four parts are kept"),
             ("How the time estimate is worked out", "Where it is weak"),
-            ("How the saved scan and resume work", "listed again only when its modified time has changed"),
+            ("How the saved scan and resume work", "a listed directory is listed again only when its modified time has changed"),
             ("What \"needs a closer look\" means", "There is no way to clear a flag by hand"),
             (SkipTopic, "Links are not followed"),
             (SkipTopic, "through a junction or a symbolic link to a folder is not in the list"),

@@ -947,6 +947,13 @@ public sealed class SoftwareFileScanner
         bool skipUnchanged)
     {
         var known = KnownDirectories(folder);
+        // KnownDirectories only follows program files, so an empty subfolder, or one that held
+        // only other file types, would never be visited. DirectoryWriteTicks is written for every
+        // directory that was listed, including those. An older saved scan has no such list, so
+        // the directories that are there now are found by a names listing.
+        var recorded = !folder.IsRootFiles && RememberListedDirectories(folder.Path, writeTicks, known);
+        if (!folder.IsRootFiles && !recorded)
+            AddExistingDirectories(folder.Path, known);
         var pendingNew = new List<(string Path, int Hops)>();
         var queue = new Queue<string>(known);
         var seenDirs = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
@@ -977,7 +984,9 @@ public sealed class SoftwareFileScanner
             Walk(folder.Path, hops, folder, census, entries, seen, extensions, discoveryErrors, status, pace, control, cancellationToken, 1, 1, checkpoint, listing);
         }
 
-        if (!skipUnchanged)
+        // On a network share an unchanged directory is not listed again, so a removed empty
+        // subfolder is noticed only when that directory was recorded. Without the list, recount.
+        if (!skipUnchanged || (!folder.IsRootFiles && !recorded))
             RecountSubfolders(folder, census);
     }
 
@@ -1014,12 +1023,32 @@ public sealed class SoftwareFileScanner
         var known = new HashSet<string>(partial.KnownFolders.Select(Normalize), StringComparer.OrdinalIgnoreCase);
         foreach (var path in partial.ListedDirectories)
             known.Add(Normalize(path));
+        // The journal already names every directory that was listed, including empty ones.
+        // Ticks cover the same directories when the journal and the state were both written.
+        RememberListedDirectories(partial.TopLevelPath, writeTicks, known);
+        var listed = new HashSet<string>(partial.ListedDirectories.Select(Normalize), StringComparer.OrdinalIgnoreCase);
+        foreach (var path in writeTicks.Keys)
+        {
+            var key = Normalize(path);
+            if (IsUnder(partial.TopLevelPath, key))
+                listed.Add(key);
+        }
+
         var pendingNew = new List<(string Path, int Hops)>();
-        foreach (var directory in partial.ListedDirectories.ToList())
+        var queue = new Queue<string>(listed);
+        var seenDirs = new HashSet<string>(listed, StringComparer.OrdinalIgnoreCase);
+        while (queue.Count > 0)
         {
             control?.Wait(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            var directory = queue.Dequeue();
             RecheckDirectory(directory, partial.RootHops, folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, savedWriteTimeUtc, known, pendingNew, checkpoint, skipUnchanged);
+            foreach (var child in known)
+            {
+                // A directory that was found but not yet listed stays with the walk that follows.
+                if (listed.Contains(child) && seenDirs.Add(child))
+                    queue.Enqueue(child);
+            }
         }
 
         partial.Files = folder.Files.ToList();
@@ -1153,6 +1182,77 @@ public sealed class SoftwareFileScanner
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    private static bool RememberListedDirectories(string folderPath, Dictionary<string, long> writeTicks, HashSet<string> known)
+    {
+        var recorded = false;
+        foreach (var path in writeTicks.Keys)
+        {
+            var key = Normalize(path);
+            if (!IsUnder(folderPath, key))
+                continue;
+            known.Add(key);
+            recorded = true;
+        }
+
+        return recorded;
+    }
+
+    private static bool IsUnder(string folderPath, string path)
+    {
+        var root = Normalize(folderPath);
+        var key = Normalize(path);
+        if (string.Equals(key, root, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void AddExistingDirectories(string root, HashSet<string> known)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        known.Add(Normalize(root));
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            IEnumerable<string> children;
+            try
+            {
+                children = Directory.EnumerateDirectories(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                if (FileFacts.SkipDirectory(Path.GetFileName(child)))
+                    continue;
+                FileAttributes attributes;
+                try
+                {
+                    attributes = _probe.Attributes(child);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    var tag = _probe.ReparseTag(child);
+                    var target = ReparseTags.IsLink(tag) || tag == 0 ? _probe.LinkTarget(child) : null;
+                    if (ScanEntryRules.ForFolder(attributes, tag, target) == FolderRule.SkipLink)
+                        continue;
+                }
+
+                if (known.Add(Normalize(child)))
+                    pending.Push(child);
+            }
         }
     }
 

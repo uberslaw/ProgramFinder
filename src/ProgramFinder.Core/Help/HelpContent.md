@@ -78,7 +78,7 @@ The app saves a scan while it runs, so a scan that was cancelled, or cut off bec
 
 The box says which step the scan stopped in:
 
-- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. Those folders are listed again only when a folder's modified time has changed. The folder that was being listed carries on from the last save.
+- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. On a local drive each directory already listed in those folders is listed again by names and attributes. On a network share a listed directory is listed again only when its modified time has changed, including a subfolder that held no program file. The folder that was being listed carries on from the last save.
 - `It stopped in step 2 of 2, reading version info.` It then says how many files are already read and how many top level folders were finished.
 - `It stopped before the top level folders had been counted`. The scan had only just started, so a resume lists the scan folder from the beginning.
 
@@ -103,7 +103,7 @@ Do not use **Scan** to carry on. **Scan** starts again from the beginning. While
 
 What is done again after the resume depends on the step the scan was in:
 
-- Step 1, listing files: listing carries on from the last save inside the top level folder that was being listed. A hard stop loses at most a few seconds of listing. Folders that were already listed are listed again only when a folder's modified time has changed.
+- Step 1, listing files: listing carries on from the last save inside the top level folder that was being listed. A hard stop loses at most a few seconds of listing. On a local drive each directory already listed is listed again by names and attributes. On a network share a listed directory is listed again only when its modified time has changed, including a subfolder that held no program file.
 - Step 2, reading version info: the files that were being read at that instant are read again. That is seven files at most. Every file whose row had reached the list is kept and is not read again.
 
 This is the same whether the window was closed or the program was ended by force, for example from Task Manager, by an installer that did not wait, or by a power cut. Each row is written to disk as soon as its file has been read, so ending the program by force does not lose rows that were already in the list.
@@ -439,12 +439,12 @@ When you resume:
 
 - A top level folder that was finished is not read again. If the saved scan says a folder was finished but the rows for some of its files are not there, those files are read.
 - A top level folder that was listed but not finished is read from the saved list of its files, after that list has been checked against the folder as it is now.
-- A top level folder that was being listed is carried on from the last listing save. Subfolders already listed are not walked again unless their modified time has changed.
+- A top level folder that was being listed is carried on from the last listing save. On a network share, subfolders already listed are not walked again unless their modified time has changed. That check includes a subfolder that held no program file.
 - A top level folder that had not been listed yet, or that is new, is listed fresh.
 - A file that is already saved is never read twice.
 - The counts of subfolders and files start from what was already listed, including a top level folder that was only partly listed, so nothing is counted twice.
 - Folders that could not be read and entries skipped on purpose in the earlier part of the scan are kept. A skipped entry that is met again is counted once.
-- On a local drive, each already listed folder is listed again by names and attributes, without reading version info. On a network share that listing would be slow, so a folder is listed again only when its modified time has changed. A file or folder added or renamed since then is picked up. A recorded file that is gone is dropped, and its row is not kept. A folder that cannot be listed is recorded as unreadable, the same way a new scan would record it.
+- On a local drive, each directory already listed is listed again by names and attributes, without reading version info. That includes a subfolder that held no program file. On a network share that listing would be slow, so a listed directory is listed again only when its modified time has changed. A file or folder added or renamed since then is picked up. A recorded file that is gone is dropped, and its row is not kept. A folder that cannot be listed is recorded as unreadable, the same way a new scan would record it. A saved scan from an older version has no list of the directories that were listed. On resume, the directories under each listed top level folder are found by their names, and the same local or network check is then applied. A removed empty subfolder is reflected in the subfolder count.
 
 A version older than this one does not look at the new file names. It offers nothing to resume, and a new scan in that older version writes `state.json` and `programs.jsonl` beside the newer files without changing them. Use this version, or a later one, to carry the saved scan on.
 

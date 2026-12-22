@@ -31,14 +31,14 @@ A scan lists every program file under a folder and reads version details from ea
 2. Tick the file types you want. See "Choose file types and the Read signers option".
 3. Click **Scan**, or press Enter while the folder box has the cursor.
 4. Watch the lines under the tick boxes. They show how far the scan has got. See "What the progress display shows".
-5. Rows appear in the list once step 2 starts reading files. You can filter, select and export them before the scan finishes.
+5. During step 1 the list stays empty. Rows appear in the list once step 2 starts reading files, in small batches, and each row is the finished record with its version, confidence, notes and reasons. You can filter, select and export them before the scan finishes.
 6. When the scan ends the second line reads `Scan finished.` followed by how many top level folders were finished.
 
 You can also type the full path of one file instead of a folder. The app then reads just that file.
 
 On a network share, use the account that can see the share. If the app runs as administrator, mapped drive letters such as `Z:` are often hidden from it. Type the `\\server\share` path instead.
 
-Starting a new scan replaces the scan the app saved last time. If you still want to resume an unfinished scan, do that first.
+Starting a new scan replaces the scan the app saved last time and clears the rows from the previous scan. If you still want to resume an unfinished scan, do that first.
 
 ## Choose file types and the Read signers option
 keywords: exe, msi, msp, msix, appx, tick box, checkbox, signature, faster
@@ -59,7 +59,7 @@ The app remembers the folder and these choices the next time it starts.
 ## Pause, resume, or cancel a scan
 keywords: stop, hold, continue, paused
 
-1. Click **Pause** to hold the scan. Files that are already being read finish first, so a few more rows can still arrive. The word **Paused** appears beside the elapsed time, the clock stops, and the time estimate stays as it was.
+1. Click **Pause** to hold the scan. Files that are already being read finish first, so a few more rows can still arrive. Rows already in the list stay there and can still be filtered. The word **Paused** appears beside the elapsed time, the clock stops, and the time estimate stays as it was.
 2. Click **Resume** to carry on from the same place.
 3. Click **Cancel** to stop for good. Cancel also works while the scan is paused.
 
@@ -171,7 +171,11 @@ Every flag and every Info note has a short code. Type a code to see the rows tha
 
 There is no single filter for every flagged row. Flagged rows have an amber background, and the line at the bottom of the window counts them.
 
-The filter also applies to rows that arrive while a scan is running. Click a column heading to sort by that column.
+The filter also applies to rows that arrive while a scan is running, including a reason code. A new row that matches appears, and a row that does not match stays out. Clear the box to see every row read so far.
+
+While a scan is running and no column heading has been clicked, each new row is added at the bottom of the list. Click a column heading to sort by that column. That sort is kept as more rows arrive, and it is kept when the scan ends. If you have not sorted, the finished list is sorted by path.
+
+The line at the bottom of the window counts the rows in the list. While a scan is running it is a running figure: `1,204 programs so far · 80 need a closer look`, or `320 shown of 1,204 so far · 80 need a closer look` when a filter is in use. When the scan ends the words `so far` go away.
 
 The filter also decides what gets exported. See "Why the export holds only the rows shown".
 
@@ -205,7 +209,7 @@ Both exports write only the rows the list is showing. Clear the filter box first
 3. Choose where to save. The suggested name is `program-finder-` followed by the date and time.
 4. The app writes the file, reads it back to check it, and then shows `Wrote ... programs to ...` with `Disk check passed.` For a CSV it shows `Header check passed.`
 
-You can export while a scan is still running. The file then holds the files read so far, and an AI pack is marked as in progress.
+You can export while a scan is still running, once at least one row is in the list. The file then holds the files read so far, and an AI pack is marked as in progress.
 
 An AI pack also says what the scan left out. `discoveryErrors` lists the folders that could not be read. `skippedEntries` lists the files and folders that were skipped on purpose, each with its `path`, its `kind` (file or folder), a `code`, a `reason` in words and, for a link, the `target` it points to. In a pack written during a scan, both lists are as they stood when the last top level folder was listed. A CSV has no place for either list. See "Why some folders and files are skipped".
 
@@ -536,7 +540,7 @@ Both exports write what the list is showing. This is on purpose: it lets you fil
 
 The cost is that a filter you forgot about shrinks the export without a warning. There is no separate button that exports everything.
 
-Before exporting, look at the filter box and at the line at the bottom of the window. `1,204 shown of 9,800` means the export will hold 1,204 programs.
+Before exporting, look at the filter box and at the line at the bottom of the window. `1,204 shown of 9,800` means the export will hold 1,204 programs. While a scan is running the same line ends with `so far`.
 
 An AI pack records the filter text that was in use in its `filter` field, the number of programs in the list in `totalScanned`, and the number written in `programCount`.
 

@@ -439,6 +439,17 @@ public partial class HelpTests
     }
 
     [Fact]
+    public void The_filter_topic_quotes_the_count_line()
+    {
+        var topic = Topic("Filter the list");
+        var literals = Literals(topic);
+        Assert.Contains(ScanSummaryText.Format(1204, 80, 1204, "", scanning: true), literals);
+        Assert.Contains(ScanSummaryText.Format(1204, 80, 320, "setup", scanning: true), literals);
+        var export = Topic("Why the export holds only the rows shown");
+        Assert.Contains("so far", export.PlainText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_estimate_topic_quotes_the_words_the_app_shows()
     {
         var board = new ScanProgressBoard();

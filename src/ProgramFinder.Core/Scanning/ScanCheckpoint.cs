@@ -432,11 +432,11 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
-    public void ListingIdentity(string identity)
+    public void ListingIdentity(string identity, string? path = null)
     {
         lock (_gate)
         {
-            ListingEvent(new ScanListingEvent { Kind = "identity", Identity = identity });
+            ListingEvent(new ScanListingEvent { Kind = "identity", Identity = identity, Path = string.IsNullOrWhiteSpace(path) ? null : Normalize(path) });
         }
     }
 
@@ -599,6 +599,7 @@ public sealed class ScanCheckpoint : IDisposable
                 RootFilesComplete = _state.RootFilesReadComplete,
                 ReadFilePaths = _readPaths.ToList(),
                 DiscoveredFolders = folders,
+                PartialListings = ScanListingJournal.ReplayAll(_directory, _state.RootPath, _state.StartedAt, ListedPaths(_state)),
                 PartialListing = ScanListingJournal.Replay(_directory, _state.RootPath, _state.StartedAt, ListedPaths(_state)),
                 CensusKnown = _state.CensusKnown,
                 TopLevelFolderCount = _state.TopLevelFolderCount,
@@ -814,25 +815,31 @@ public sealed class ScanCheckpoint : IDisposable
 
     private static void ApplyListing(ScanCheckpointState state, string directory)
     {
-        var progress = ScanListingJournal.Replay(directory, state.RootPath, state.StartedAt, ListedPaths(state));
-        if (progress == null)
-            return;
-        if (progress.IsRootFiles)
+        var added = false;
+        foreach (var progress in ScanListingJournal.ReplayAll(directory, state.RootPath, state.StartedAt, ListedPaths(state)))
         {
-            if (state.Folders.Any(folder => folder.IsRootFiles && folder.EnumerationComplete))
-                return;
-        }
-        else if (state.Folders.Any(folder => folder.IsTopLevel && folder.EnumerationComplete
-            && string.Equals(Normalize(folder.Path), Normalize(progress.TopLevelPath), StringComparison.OrdinalIgnoreCase)))
-        {
-            return;
+            if (progress.IsRootFiles)
+            {
+                if (state.Folders.Any(folder => folder.IsRootFiles && folder.EnumerationComplete))
+                    continue;
+            }
+            else if (state.Folders.Any(folder => folder.IsTopLevel && folder.EnumerationComplete
+                && string.Equals(Normalize(folder.Path), Normalize(progress.TopLevelPath), StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            added = true;
+            state.SubfolderCount += progress.Subfolders;
+            state.ExeCount += progress.Exe;
+            state.MsiCount += progress.Msi;
+            state.MspCount += progress.Msp;
+            state.PackageCount += progress.Packages;
         }
 
-        state.SubfolderCount += progress.Subfolders;
-        state.ExeCount += progress.Exe;
-        state.MsiCount += progress.Msi;
-        state.MspCount += progress.Msp;
-        state.PackageCount += progress.Packages;
+        if (!added && ScanListingJournal.ReplayAll(directory, state.RootPath, state.StartedAt, ListedPaths(state)).Count == 0)
+            return;
+
         foreach (var item in ScanListingJournal.ReadEvents(ScanListingJournal.ResolvePath(directory)))
         {
             if (item.Kind == "error" && !string.IsNullOrWhiteSpace(item.Error) && !state.DiscoveryErrors.Contains(item.Error))

@@ -221,6 +221,7 @@ public class ResumeContinueTests
         RootPath = root,
         ReadSignatures = false,
         MaxDegreeOfParallelism = 2,
+        ListingDegreeOfParallelism = 1,
         Extensions = [".exe"]
     };
 

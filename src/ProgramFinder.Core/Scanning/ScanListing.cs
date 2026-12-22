@@ -29,6 +29,8 @@ public sealed class ScanListingProgress
     public List<ScanListingPending> Pending { get; set; } = [];
     public string? ListingDirectory { get; set; }
     public int ListingHops { get; set; }
+    /// <summary>Directories that had been entered and not yet marked listed when the scan stopped.</summary>
+    public List<ScanListingPending> ListingDirectories { get; set; } = [];
     public List<string> KnownFolders { get; set; } = [];
     public List<string> EnteredIdentities { get; set; } = [];
 }
@@ -126,15 +128,19 @@ internal sealed class ScanListingJournal : IDisposable
 
     public static ScanListingProgress? Replay(string directory, string? rootPath, DateTimeOffset startedAt, IReadOnlyCollection<string> completedTopLevel)
     {
+        var open = ReplayAll(directory, rootPath, startedAt, completedTopLevel);
+        return open.Count == 0 ? null : open[0];
+    }
+
+    /// <summary>Every top level folder, or the root file list, that listing had started and not finished.</summary>
+    public static List<ScanListingProgress> ReplayAll(string directory, string? rootPath, DateTimeOffset startedAt, IReadOnlyCollection<string> completedTopLevel)
+    {
         var path = ResolvePath(directory);
         if (!File.Exists(path))
-            return null;
+            return [];
 
         var done = new HashSet<string>(completedTopLevel.Select(Normalize), StringComparer.OrdinalIgnoreCase);
-        ScanListingProgress? current = null;
-        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var identities = new List<string>();
+        var open = new Dictionary<string, ReplayState>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var item in ReadEvents(path))
         {
@@ -146,69 +152,48 @@ internal sealed class ScanListingJournal : IDisposable
                     if (string.IsNullOrWhiteSpace(item.Path))
                         break;
                     var folderPath = Normalize(item.Path);
-                    if (done.Contains(folderPath))
+                    if (done.Contains(folderPath) && !item.IsRootFiles)
                     {
-                        current = null;
+                        open.Remove(folderPath);
                         break;
                     }
 
-                    current = new ScanListingProgress
-                    {
-                        TopLevelPath = folderPath,
-                        RootHops = item.Hops,
-                        IsRootFiles = item.IsRootFiles
-                    };
-                    listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { folderPath };
-                    identities = [];
-                    current.Pending.Add(new ScanListingPending { Path = folderPath, Hops = item.Hops });
-                    break;
-                case "enter" when current != null && !string.IsNullOrWhiteSpace(item.Path):
-                    current.ListingDirectory = Normalize(item.Path);
-                    current.RootHops = item.Kind == "enter" && current.ListingDirectory != current.TopLevelPath ? item.Hops : current.RootHops;
-                    current.Pending.RemoveAll(pending => string.Equals(Normalize(pending.Path), current.ListingDirectory, StringComparison.OrdinalIgnoreCase));
-                    current.ListingHops = item.Hops;
-                    break;
-                case "file" when current != null && !string.IsNullOrWhiteSpace(item.Path):
-                    if (!current.Files.Contains(item.Path, StringComparer.OrdinalIgnoreCase))
-                    {
-                        current.Files.Add(item.Path);
-                        CountFile(current, item.Path);
-                    }
-                    break;
-                case "child" when current != null && !string.IsNullOrWhiteSpace(item.Path):
-                    var child = Normalize(item.Path);
-                    if (known.Add(child) && !listed.Contains(child))
-                    {
-                        current.Subfolders++;
-                        current.Pending.Add(new ScanListingPending { Path = item.Path, Hops = item.Hops });
-                    }
-                    break;
-                case "listed" when current != null:
-                    ApplyListed(current, item, listed, known);
-                    break;
-                case "identity" when current != null && !string.IsNullOrWhiteSpace(item.Identity):
-                    if (!identities.Contains(item.Identity, StringComparer.Ordinal))
-                        identities.Add(item.Identity);
+                    var started = new ReplayState(folderPath, item.Hops, item.IsRootFiles);
+                    open[folderPath] = started;
                     break;
                 case "done":
-                    if (current != null && (string.IsNullOrWhiteSpace(item.Path) || string.Equals(Normalize(item.Path), current.TopLevelPath, StringComparison.OrdinalIgnoreCase)))
-                        current = null;
+                    if (string.IsNullOrWhiteSpace(item.Path))
+                    {
+                        if (open.Count == 1)
+                        {
+                            foreach (var finished in open.Keys)
+                                done.Add(finished);
+                            open.Clear();
+                        }
+                        break;
+                    }
+
+                    var finishedPath = Normalize(item.Path);
+                    open.Remove(finishedPath);
+                    done.Add(finishedPath);
+                    break;
+                default:
+                    if (BelongsToFinished(done, item, rootPath))
+                        break;
+                    var current = FindOpen(open, item);
+                    if (current == null)
+                        break;
+                    ApplyEvent(current, item);
                     break;
             }
         }
 
-        if (current == null)
-            return null;
-        current.ListedDirectories = listed.ToList();
-        current.KnownFolders = known.ToList();
-        current.EnteredIdentities = identities;
-        current.Pending.RemoveAll(item => listed.Contains(Normalize(item.Path)));
-        if (current.ListingDirectory != null && listed.Contains(Normalize(current.ListingDirectory)))
-            current.ListingDirectory = null;
+        var result = new List<ScanListingProgress>();
+        foreach (var state in open.Values)
+            result.Add(state.Finish());
         _ = rootPath;
         _ = startedAt;
-        return current;
+        return result;
     }
 
     public static List<ScanListingEvent> ReadEvents(string path)
@@ -253,6 +238,111 @@ internal sealed class ScanListingJournal : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
+        }
+    }
+
+    private static ReplayState? FindOpen(Dictionary<string, ReplayState> open, ScanListingEvent item)
+    {
+        var path = item.Path;
+        if (string.IsNullOrWhiteSpace(path) && item.Skipped != null)
+            path = item.Skipped.Path;
+        if (string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(item.Error))
+        {
+            var split = item.Error.IndexOf(": ", StringComparison.Ordinal);
+            path = split > 0 ? item.Error[..split] : item.Error;
+        }
+
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            var full = Normalize(path);
+            ReplayState? best = null;
+            foreach (var state in open.Values)
+            {
+                if (!state.Owns(full))
+                    continue;
+                if (best == null || state.Progress.TopLevelPath.Length > best.Progress.TopLevelPath.Length)
+                    best = state;
+            }
+
+            if (best != null)
+                return best;
+            return null;
+        }
+
+        return open.Count == 1 ? open.Values.First() : null;
+    }
+
+    private static bool BelongsToFinished(HashSet<string> done, ScanListingEvent item, string? rootPath)
+    {
+        var path = item.Path;
+        if (string.IsNullOrWhiteSpace(path) && item.Skipped != null)
+            path = item.Skipped.Path;
+        if (string.IsNullOrWhiteSpace(path) && !string.IsNullOrWhiteSpace(item.Error))
+        {
+            var split = item.Error.IndexOf(": ", StringComparison.Ordinal);
+            path = split > 0 ? item.Error[..split] : item.Error;
+        }
+
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        var full = Normalize(path);
+        var root = string.IsNullOrWhiteSpace(rootPath) ? null : Normalize(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        foreach (var finished in done)
+        {
+            var top = finished.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (root != null && string.Equals(top, root, StringComparison.OrdinalIgnoreCase))
+            {
+                var parent = Path.GetDirectoryName(full);
+                if (string.Equals(full, top, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parent, top, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                continue;
+            }
+
+            if (string.Equals(full, top, StringComparison.OrdinalIgnoreCase)
+                || full.StartsWith(top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || full.StartsWith(top + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void ApplyEvent(ReplayState current, ScanListingEvent item)
+    {
+        switch (item.Kind)
+        {
+            case "enter" when !string.IsNullOrWhiteSpace(item.Path):
+                var entered = Normalize(item.Path);
+                current.Progress.ListingDirectory = entered;
+                current.Progress.ListingHops = item.Hops;
+                current.Progress.Pending.RemoveAll(pending => string.Equals(Normalize(pending.Path), entered, StringComparison.OrdinalIgnoreCase));
+                current.Open[entered] = item.Hops;
+                break;
+            case "file" when !string.IsNullOrWhiteSpace(item.Path):
+                if (!current.Progress.Files.Contains(item.Path, StringComparer.OrdinalIgnoreCase))
+                {
+                    current.Progress.Files.Add(item.Path);
+                    CountFile(current.Progress, item.Path);
+                }
+                break;
+            case "child" when !string.IsNullOrWhiteSpace(item.Path):
+                var child = Normalize(item.Path);
+                if (current.Known.Add(child) && !current.Listed.Contains(child))
+                {
+                    current.Progress.Subfolders++;
+                    current.Progress.Pending.Add(new ScanListingPending { Path = item.Path, Hops = item.Hops });
+                }
+                break;
+            case "listed":
+                if (!string.IsNullOrWhiteSpace(item.Path))
+                    current.Open.Remove(Normalize(item.Path));
+                ApplyListed(current.Progress, item, current.Listed, current.Known);
+                break;
+            case "identity" when !string.IsNullOrWhiteSpace(item.Identity):
+                if (!current.Identities.Contains(item.Identity, StringComparer.Ordinal))
+                    current.Identities.Add(item.Identity);
+                break;
         }
     }
 
@@ -364,6 +454,62 @@ internal sealed class ScanListingJournal : IDisposable
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
         {
             return path;
+        }
+    }
+
+    private sealed class ReplayState
+    {
+        public ReplayState(string folderPath, int hops, bool isRootFiles)
+        {
+            Progress = new ScanListingProgress
+            {
+                TopLevelPath = folderPath,
+                RootHops = hops,
+                IsRootFiles = isRootFiles
+            };
+            Known.Add(folderPath);
+            Progress.Pending.Add(new ScanListingPending { Path = folderPath, Hops = hops });
+        }
+
+        public ScanListingProgress Progress { get; }
+        public HashSet<string> Listed { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> Known { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> Identities { get; } = [];
+        public Dictionary<string, int> Open { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool Owns(string path)
+        {
+            var top = Progress.TopLevelPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (Progress.IsRootFiles)
+            {
+                var parent = Path.GetDirectoryName(path);
+                return string.Equals(path, top, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parent, top, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return string.Equals(path, top, StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith(top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith(top + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public ScanListingProgress Finish()
+        {
+            Progress.ListedDirectories = Listed.ToList();
+            Progress.KnownFolders = Known.ToList();
+            Progress.EnteredIdentities = Identities;
+            Progress.Pending.RemoveAll(item => Listed.Contains(Normalize(item.Path)));
+            foreach (var pair in Open)
+            {
+                if (Listed.Contains(pair.Key))
+                    continue;
+                Progress.ListingDirectories.Add(new ScanListingPending { Path = pair.Key, Hops = pair.Value });
+                if (!Progress.Pending.Any(pending => string.Equals(Normalize(pending.Path), pair.Key, StringComparison.OrdinalIgnoreCase)))
+                    Progress.Pending.Add(new ScanListingPending { Path = pair.Key, Hops = pair.Value });
+            }
+
+            if (Progress.ListingDirectory != null && Listed.Contains(Normalize(Progress.ListingDirectory)))
+                Progress.ListingDirectory = null;
+            return Progress;
         }
     }
 }

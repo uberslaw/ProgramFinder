@@ -318,7 +318,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             RootPath = RootPath.Trim(),
             ReadSignatures = ReadSignatures,
             Extensions = extensions,
-            MaxDegreeOfParallelism = 6
+            MaxDegreeOfParallelism = 8,
+            ListingDegreeOfParallelism = 8
         };
     }
 

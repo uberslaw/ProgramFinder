@@ -4,7 +4,9 @@ public sealed class ScanRequest
 {
     public required string RootPath { get; init; }
     public bool ReadSignatures { get; init; } = true;
-    public int MaxDegreeOfParallelism { get; init; } = 6;
+    public int MaxDegreeOfParallelism { get; init; } = 8;
+    /// <summary>How many folders step 1 lists at once. Eight took most of the share listing speed-up.</summary>
+    public int ListingDegreeOfParallelism { get; init; } = 8;
     public IReadOnlyCollection<string>? Extensions { get; init; }
 
     public static IReadOnlyList<string> DefaultExtensions { get; } =
@@ -170,6 +172,8 @@ public sealed class ScanResume
     public IReadOnlyList<SkippedEntry> SkippedEntries { get; init; } = [];
     /// <summary>Listing inside a top level folder that had not finished when the scan stopped.</summary>
     public ScanListingProgress? PartialListing { get; init; }
+    /// <summary>Every unfinished listing. Several folders can be in progress when step 1 lists more than one at a time.</summary>
+    public IReadOnlyList<ScanListingProgress> PartialListings { get; init; } = [];
     /// <summary>When the saved scan was last written. Folders older than this are not listed again.</summary>
     public DateTime SavedWriteTimeUtc { get; init; }
     public IReadOnlyDictionary<string, long> DirectoryWriteTicks { get; init; } =

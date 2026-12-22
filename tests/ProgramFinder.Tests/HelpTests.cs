@@ -546,10 +546,11 @@ public partial class HelpTests
         Assert.Contains("Scan_Click(sender, e);", window, StringComparison.Ordinal);
         Assert.Contains("SavedScanText.BeforeNewScan(", window, StringComparison.Ordinal);
 
-        // At most seven files are being read at any instant: six at a time, and one installer database.
+        // At most nine files are being read at any instant: eight at a time, and one installer database.
         var update = Topic("Update Program Finder during a scan").PlainText;
-        Assert.Equal(6, new ScanRequest { RootPath = @"D:\Software" }.MaxDegreeOfParallelism);
-        Assert.Contains("seven files at most", update, StringComparison.Ordinal);
+        Assert.Equal(8, new ScanRequest { RootPath = @"D:\Software" }.MaxDegreeOfParallelism);
+        Assert.Equal(8, new ScanRequest { RootPath = @"D:\Software" }.ListingDegreeOfParallelism);
+        Assert.Contains("nine files at most", update, StringComparison.Ordinal);
     }
 
     [Fact]

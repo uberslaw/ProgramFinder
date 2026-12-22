@@ -111,7 +111,7 @@ public class SavedScanTests
         var stoppedAt = "";
         var checkpoint = new ScanCheckpoint(fixture.Store);
         var result = await new SoftwareFileScanner().ScanAsync(
-            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2 },
+            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2, ListingDegreeOfParallelism = 1 },
             new InlineProgress(update =>
             {
                 if (update.Phase is not ("Listing" or "Enumerating") || cancel.IsCancellationRequested)
@@ -158,7 +158,7 @@ public class SavedScanTests
         using var cancel = new CancellationTokenSource();
         var checkpoint = new ScanCheckpoint(fixture.Store);
         var result = await new SoftwareFileScanner().ScanAsync(
-            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2 },
+            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2, ListingDegreeOfParallelism = 1 },
             new InlineProgress(update =>
             {
                 if (update.Phase == "Listing" && update.TopLevelFolderCount >= 1)
@@ -324,7 +324,7 @@ public class SavedScanTests
 
         var checkpoint = new ScanCheckpoint(fixture.Store);
         var result = await new SoftwareFileScanner().ScanAsync(
-            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2 },
+            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2, ListingDegreeOfParallelism = 1 },
             progress: null,
             onRecord: null,
             CancellationToken.None,
@@ -418,7 +418,7 @@ public class SavedScanTests
 
         var checkpoint = new ScanCheckpoint(fixture.Store);
         await new SoftwareFileScanner().ScanAsync(
-            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2 },
+            new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2, ListingDegreeOfParallelism = 1 },
             progress: null,
             onRecord: null,
             CancellationToken.None,
@@ -549,7 +549,7 @@ public class SavedScanTests
 
             var second = new ScanCheckpoint(fixture.Store);
             var scan = await Assert.ThrowsAsync<IOException>(() => new SoftwareFileScanner().ScanAsync(
-                new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2 },
+                new ScanRequest { RootPath = fixture.Root, ReadSignatures = false, MaxDegreeOfParallelism = 2, ListingDegreeOfParallelism = 1 },
                 progress: null,
                 onRecord: null,
                 CancellationToken.None,

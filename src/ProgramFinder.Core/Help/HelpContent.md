@@ -78,7 +78,7 @@ The app saves a scan while it runs, so a scan that was cancelled, or cut off bec
 
 The box says which step the scan stopped in:
 
-- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. The folder that was being listed carries on from the last save. Folders that were already listed in full are not listed again.
+- `It stopped in step 1 of 2, listing files.` It then says how many top level folders are already listed. Folders that were being listed carry on from the last save. Folders that were already listed in full are not listed again.
 - `It stopped in step 2 of 2, reading version info.` It then says how many files are already read and how many top level folders were finished.
 - `It stopped before the top level folders had been counted`. The scan had only just started, so a resume lists the scan folder from the beginning.
 
@@ -103,8 +103,8 @@ Do not use **Scan** to carry on. **Scan** starts again from the beginning. While
 
 What is done again after the resume depends on the step the scan was in:
 
-- Step 1, listing files: listing carries on from the last save inside the top level folder that was being listed. A hard stop loses at most a few seconds of listing. Folders that were already listed in full are not listed again.
-- Step 2, reading version info: the files that were being read at that instant are read again. That is seven files at most. Every file whose row had reached the list is kept and is not read again.
+- Step 1, listing files: listing carries on from the last save inside each top level folder that was being listed. A hard stop loses at most a few seconds of listing. Folders that were already listed in full are not listed again.
+- Step 2, reading version info: the files that were being read at that instant are read again. That is nine files at most. Every file whose row had reached the list is kept and is not read again.
 
 This is the same whether the window was closed or the program was ended by force, for example from Task Manager, by an installer that did not wait, or by a power cut. Each row is written to disk as soon as its file has been read, so ending the program by force does not lose rows that were already in the list.
 
@@ -434,7 +434,7 @@ While a scan runs in the window, the app keeps a copy of its progress on this PC
 The copy is these files in the `resume` folder of the data folder:
 
 - `scan-programs.jsonl`: one line for every file that has been read. Each line is written to disk as soon as that file is done.
-- `scan-listing.jsonl`: listing progress inside the top level folder being listed, written every few seconds. Each line is one folder or file found.
+- `scan-listing.jsonl`: listing progress inside the top level folders being listed, written every few seconds. Each line is one folder or file found.
 - `scan-state.json`: the folder being scanned, the file types, the **Read signers** choice, the counts, the list of files in each top level folder that has been listed in full, which folders are finished, the folders that could not be read, the files and folders skipped on purpose, the last-write time of each folder that was listed, and the elapsed time.
 
 An older version of Program Finder looks only for `state.json`, `programs.jsonl` and `listing.jsonl`. Those names are still read when the saved scan was written by that older version and has not yet been resumed. The first resume writes the new names and removes the old ones, so the older version cannot load or replace the saved scan.
@@ -443,7 +443,7 @@ When you resume:
 
 - A top level folder that was finished is not read again. If the saved scan says a folder was finished but the rows for some of its files are not there, those files are read.
 - A top level folder that was listed but not finished is read from the saved list of its files. That folder is not listed again.
-- A top level folder that was being listed is carried on from the last listing save. Directories already listed in that folder are not listed again.
+- A top level folder that was being listed is carried on from the last listing save. Directories already listed in that folder are not listed again. Several folders can be in that state when listing was running more than one at a time.
 - A top level folder that had not been listed yet is listed next, in the same order as a new scan.
 - A file that is already saved is never read twice.
 - The counts of subfolders and files start from what was already listed, including a top level folder that was only partly listed, so nothing is counted twice.
@@ -473,7 +473,7 @@ From top to bottom, the lines under the tick boxes are:
 
 1. How many top level folders were found, for example `40 top level folders found`. A resumed scan shows that saved total from the start, not `0 top level folders found`.
 2. How many are finished and which step the scan is in, for example `12 of 40 top level folders finished` followed by `Step 1 of 2: listing files` or `Step 2 of 2: reading version info` and a count. A resumed scan shows the saved finished count and carries on with listing or reading.
-3. `Scanning now:` and the folder being worked on. A long path has its middle replaced by `…`. In step 2 several files are read at once, all inside one top level folder, and the line shows the folder of the file that finished most recently.
+3. `Scanning now:` and the folder being worked on. A long path has its middle replaced by `…`. In step 1 up to eight folders are listed at once, and the line shows one of the folders being listed. In step 2 several files are read at once, all inside one top level folder, and the line shows the folder of the file that finished most recently.
 4. Detail for the top level folder being worked on. In step 1: its name, its place in the list, and the subfolders and files found in it so far. In step 2: how many subfolders it has and how many of its files have been read.
 5. `Totals so far:` during step 1 and `Totals:` after it: subfolders and files of each type.
 6. What has been left out. First the folders that could not be read, for example `3 folders could not be read so far`, or `No folders have been unreadable so far`. Once something has been skipped on purpose its count follows on the same line: `3 folders could not be read so far · 2 files or folders skipped on purpose so far`.
@@ -725,7 +725,7 @@ See "Why some folders and files are skipped" for what each code means, and "You 
 ## The scan is slow on a network share
 keywords: slow, takes long, hours, speed up, faster
 
-What it means: every file has to be opened over the network, and signer reading opens each one a second time. Step 1 can also be slow when folders hold very many files.
+What it means: every file has to be opened over the network, and signer reading opens each one a second time. Step 1 lists up to eight folders at once, and step 2 reads eight files at a time plus one installer database. Listing and reading still wait on the share, so a large tree can take a long time.
 
 What to do:
 
@@ -750,7 +750,7 @@ What to do:
 
 The scan carries on with the folders that were not finished. Files that were already saved are not read again, and their rows are in the list straight away.
 
-A little work is done again. If the scan was in step 1, listing carries on from the last save, so at most a few seconds of listing are done again. If it was in step 2, the files that were being read at that instant, seven at most, are read again. See "Update Program Finder during a scan".
+A little work is done again. If the scan was in step 1, listing carries on from the last save, so at most a few seconds of listing are done again. If it was in step 2, the files that were being read at that instant, nine at most, are read again. See "Update Program Finder during a scan".
 
 Closing the window during a scan saves the position and exits. There is no question to answer. The same happens when a person clicks the close button, and when an update asks the window to close.
 
@@ -938,7 +938,7 @@ keywords: resume, scan-state.json, scan-programs.jsonl, checkpoint, resume folde
 The `resume` folder holds the one scan the app has saved.
 
 - `scan-programs.jsonl`: every file read so far, one per line, with all its details.
-- `scan-listing.jsonl`: listing progress inside the top level folder being listed. A line cut short by a crash is skipped, and that one entry is found again on resume.
+- `scan-listing.jsonl`: listing progress inside the top level folders being listed. A line cut short by a crash is skipped, and that one entry is found again on resume.
 - `scan-state.json`: the folder, the options and how far the scan got. A file called `scan-state.json.tmp` can appear for a moment while this is being written. If the program is ended at that moment the file can stay behind. It does no harm, and the next time the saved scan is written it is cleared.
 - `state.json`, `state.json.tmp`, `programs.jsonl` and `listing.jsonl`: left only while a saved scan written by an older version has not yet been resumed.
 

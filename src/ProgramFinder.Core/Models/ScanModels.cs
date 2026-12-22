@@ -53,6 +53,10 @@ public sealed class ScanProgress
     /// resumed scan and ones that could not be read.
     /// </summary>
     public int TopLevelFoldersFinished { get; init; }
+    /// <summary>Listed top level folders a resume has already checked against the scan folder.</summary>
+    public int TopLevelFoldersChecked { get; init; }
+    /// <summary>Listed top level folders a resume still has to check. Zero when the scan is not checking.</summary>
+    public int TopLevelFoldersToCheck { get; init; }
     /// <summary>The folder being listed or read right now. Empty when the scan has ended.</summary>
     public string CurrentFolderPath { get; init; } = "";
     /// <summary>True when <see cref="CurrentFolderPath"/> is the scan folder itself.</summary>

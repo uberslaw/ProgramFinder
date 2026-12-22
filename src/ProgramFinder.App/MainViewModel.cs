@@ -428,7 +428,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (!IsScanning || _lastProgress == null)
             return;
         var lines = _board.Update(_lastProgress, ActiveElapsed, _clock.IsPaused);
-        // While the scan folder is still being listed there is no count yet. Keep what is showing.
+        // A new scan has no count until the root has been listed. A resume reports the check instead.
         if (lines.Folders.Length > 0)
             ScanLine = lines.Folders;
         if (lines.CurrentFolder.Length > 0)

@@ -285,7 +285,7 @@ public class ScanProgressCountTests
             Assert.True(item.UnreadableCount >= unreadable, "Unreadable folders went down.");
             finished = item.TopLevelFoldersFinished;
             unreadable = item.UnreadableCount;
-            if (item.Phase == "Listing")
+            if (item.Phase is "Listing" or "Checking")
                 continue;
             Assert.InRange(item.TopLevelFoldersFinished, 0, item.TopLevelFolderCount);
             Assert.InRange(item.TopLevelFoldersListed, item.TopLevelFoldersFinished, item.TopLevelFolderCount);

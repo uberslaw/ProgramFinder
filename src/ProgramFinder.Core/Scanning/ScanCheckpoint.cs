@@ -453,6 +453,20 @@ public sealed class ScanCheckpoint : IDisposable
         }
     }
 
+    /// <summary>
+    /// Records a folder time that was already read. The state file is written later, with the rest of
+    /// the scan, so a resume check is not slowed by a rewrite of scan-state.json for every folder.
+    /// </summary>
+    public void RememberDirectoryTime(string path, long writeTicks)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _state == null || string.IsNullOrWhiteSpace(path))
+                return;
+            _state.DirectoryWriteTicks[Normalize(path)] = writeTicks;
+        }
+    }
+
     public void FolderRead(string folderPath, bool isRootFiles)
     {
         lock (_gate)

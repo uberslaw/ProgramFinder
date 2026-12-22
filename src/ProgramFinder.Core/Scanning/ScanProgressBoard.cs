@@ -27,6 +27,8 @@ public sealed class ScanProgressBoard
 
     public const string EstimatingText = "Estimating time remaining…";
 
+    public const string EstimateAfterCheckText = "The time estimate starts after this check.";
+
     private const int MinimumFoldersListed = 3;
     private const int MinimumFilesRead = 20;
 
@@ -110,6 +112,14 @@ public sealed class ScanProgressBoard
                     : $"{FinishedLine(progress.TopLevelFoldersFinished, total)} · Step 2 of 2: reading version info ({files})";
             case "Finished":
                 return FinishedLine(progress.TopLevelFoldersFinished, total);
+            case "Checking":
+                var toCheck = progress.TopLevelFoldersToCheck > 0 ? progress.TopLevelFoldersToCheck : total;
+                if (toCheck <= 0)
+                    return "Checking folders that were not finished";
+                var checkedCount = Math.Clamp(progress.TopLevelFoldersChecked, 0, toCheck);
+                return toCheck == 1
+                    ? $"Checking {checkedCount:N0} of 1 top level folder"
+                    : $"Checking {checkedCount:N0} of {toCheck:N0} top level folders";
             default:
                 // Still listing the root, so the total is not known yet.
                 return "";
@@ -191,6 +201,8 @@ public sealed class ScanProgressBoard
             case "Finished":
                 _eta.Reset();
                 return "";
+            case "Checking":
+                return EstimateAfterCheckText;
             default:
                 return EstimatingText;
         }

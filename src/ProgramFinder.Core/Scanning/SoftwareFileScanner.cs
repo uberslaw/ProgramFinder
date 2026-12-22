@@ -41,14 +41,36 @@ public sealed class SoftwareFileScanner
         {
             entries.Restore(resume.SkippedEntries);
             entries.RestoreIdentities(resume.PartialListing?.EnteredIdentities);
+            if (resume.CensusKnown)
+            {
+                census.Known = true;
+                census.TopLevelFolderCount = resume.TopLevelFolderCount;
+                census.SubfolderCount = resume.SubfolderCount;
+                census.Exe = resume.ExeCount;
+                census.Msi = resume.MsiCount;
+                census.Msp = resume.MspCount;
+                census.Packages = resume.PackageCount;
+            }
         }
         var status = new Status();
         var pace = new ProgressPace(progress);
-        status.Phase = "Listing";
-        status.FolderCount = ScanStatus.FoldersFound(0);
-        status.Activity = resume == null
-            ? "Listing the folders directly inside the scan folder…"
-            : "Checking the scan folder for folders that were not finished…";
+        if (resume != null && resume.CensusKnown)
+        {
+            status.Phase = "Checking";
+            status.FolderCount = ScanStatus.FoldersFound(resume.TopLevelFolderCount);
+            status.Activity = "Checking the scan folder for folders that were not finished…";
+            status.CurrentFolder = request.RootPath;
+            status.CurrentIsRoot = true;
+            status.TopLevelToCheck = resume.TopLevelFolderCount;
+        }
+        else
+        {
+            status.Phase = "Listing";
+            status.FolderCount = ScanStatus.FoldersFound(0);
+            status.Activity = resume == null
+                ? "Listing the folders directly inside the scan folder…"
+                : "Checking the scan folder for folders that were not finished…";
+        }
         status.Indeterminate = true;
         status.Fraction = -1;
         Publish(pace, status, census, force: true);
@@ -679,8 +701,10 @@ public sealed class SoftwareFileScanner
         entries.Root = fullRoot;
         status.CurrentFolder = fullRoot;
         status.CurrentIsRoot = true;
-        status.Phase = "Listing";
+        status.Phase = resume.CensusKnown ? "Checking" : "Listing";
         status.Activity = "Checking the scan folder for folders that were not finished…";
+        if (resume.CensusKnown)
+            status.FolderCount = ScanStatus.FoldersFound(census.TopLevelFolderCount);
         status.Indeterminate = true;
         status.Fraction = -1;
         Publish(pace, status, census, force: true);
@@ -810,16 +834,41 @@ public sealed class SoftwareFileScanner
         }
 
         census.TopLevelFolderCount = seenTop.Count;
+        var checkTotal = restored.Count;
+        if (resume.PartialListing is { IsRootFiles: false } partialCount
+            && seenTop.Contains(Normalize(partialCount.TopLevelPath)))
+            checkTotal++;
+        status.Phase = "Checking";
+        status.FolderCount = census.TopLevelFolderCount == 0 && (rootFiles?.Files.Count ?? 0) > 0
+            ? "No top level folders. Files sit directly in the selected folder."
+            : ScanStatus.FoldersFound(census.TopLevelFolderCount);
+        status.TopLevelChecked = 0;
+        status.TopLevelToCheck = checkTotal;
+        status.Activity = "Checking the scan folder for folders that were not finished…";
+        Publish(pace, status, census, force: true);
 
         if (rootFiles != null)
-            RecheckListedFolder(rootFiles, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, hops: 0, checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+            RecheckListedFolder(rootFiles, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, hops: 0, checkpoint, status, pace, control, cancellationToken, skipUnchanged, checkTotal);
 
+        var checkedFolders = 0;
         foreach (var folder in restored)
-            RecheckListedFolder(folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, pendingHops.GetValueOrDefault(folder.Path), checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+        {
+            RecheckListedFolder(folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, pendingHops.GetValueOrDefault(folder.Path), checkpoint, status, pace, control, cancellationToken, skipUnchanged, checkTotal);
+            checkedFolders++;
+            status.TopLevelChecked = checkedFolders;
+            ReportChecking(folder.Path, status, pace, census, checkTotal, force: checkedFolders == checkTotal);
+        }
 
         if (resume.PartialListing is { IsRootFiles: false } partialStill
             && seenTop.Contains(Normalize(partialStill.TopLevelPath)))
-            RecheckPartial(partialStill, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, checkpoint, status, pace, control, cancellationToken, skipUnchanged);
+        {
+            RecheckPartial(partialStill, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, resume.SavedWriteTimeUtc, checkpoint, status, pace, control, cancellationToken, skipUnchanged, checkTotal);
+            checkedFolders++;
+            status.TopLevelChecked = checkedFolders;
+            ReportChecking(partialStill.TopLevelPath, status, pace, census, checkTotal, force: true);
+        }
+
+        checkpoint?.Flush();
 
         foreach (var path in droppedFiles)
             already.Remove(Normalize(path));
@@ -944,7 +993,8 @@ public sealed class SoftwareFileScanner
         ProgressPace pace,
         ScanControl? control,
         CancellationToken cancellationToken,
-        bool skipUnchanged)
+        bool skipUnchanged,
+        int checkTotal)
     {
         var known = KnownDirectories(folder);
         // KnownDirectories only follows program files, so an empty subfolder, or one that held
@@ -952,8 +1002,9 @@ public sealed class SoftwareFileScanner
         // directory that was listed, including those. An older saved scan has no such list, so
         // the directories that are there now are found by a names listing.
         var recorded = !folder.IsRootFiles && RememberListedDirectories(folder.Path, writeTicks, known);
+        ReportChecking(folder.Path, status, pace, census, checkTotal, force: true);
         if (!folder.IsRootFiles && !recorded)
-            AddExistingDirectories(folder.Path, known);
+            AddExistingDirectories(folder.Path, known, directory => ReportChecking(directory, status, pace, census, checkTotal, force: false));
         var pendingNew = new List<(string Path, int Hops)>();
         var queue = new Queue<string>(known);
         var seenDirs = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
@@ -962,6 +1013,7 @@ public sealed class SoftwareFileScanner
             control?.Wait(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var directory = queue.Dequeue();
+            ReportChecking(directory, status, pace, census, checkTotal, force: false);
             RecheckDirectory(directory, hops, folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, savedWriteTimeUtc, known, pendingNew, checkpoint, skipUnchanged);
             foreach (var child in known)
             {
@@ -1005,7 +1057,8 @@ public sealed class SoftwareFileScanner
         ProgressPace pace,
         ScanControl? control,
         CancellationToken cancellationToken,
-        bool skipUnchanged)
+        bool skipUnchanged,
+        int checkTotal)
     {
         var folder = new FolderWork
         {
@@ -1026,6 +1079,7 @@ public sealed class SoftwareFileScanner
         // The journal already names every directory that was listed, including empty ones.
         // Ticks cover the same directories when the journal and the state were both written.
         RememberListedDirectories(partial.TopLevelPath, writeTicks, known);
+        ReportChecking(partial.TopLevelPath, status, pace, census, checkTotal, force: true);
         var listed = new HashSet<string>(partial.ListedDirectories.Select(Normalize), StringComparer.OrdinalIgnoreCase);
         foreach (var path in writeTicks.Keys)
         {
@@ -1042,6 +1096,7 @@ public sealed class SoftwareFileScanner
             control?.Wait(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var directory = queue.Dequeue();
+            ReportChecking(directory, status, pace, census, checkTotal, force: false);
             RecheckDirectory(directory, partial.RootHops, folder, census, entries, seen, extensions, discoveryErrors, droppedFiles, writeTicks, savedWriteTimeUtc, known, pendingNew, checkpoint, skipUnchanged);
             foreach (var child in known)
             {
@@ -1063,8 +1118,6 @@ public sealed class SoftwareFileScanner
             partial.Pending.Add(new ScanListingPending { Path = item.Path, Hops = item.Hops });
             partial.ListedDirectories.RemoveAll(path => string.Equals(Normalize(path), Normalize(item.Path), StringComparison.OrdinalIgnoreCase));
         }
-        _ = status;
-        _ = pace;
     }
 
     private void RecheckDirectory(
@@ -1091,8 +1144,18 @@ public sealed class SoftwareFileScanner
             return;
         }
 
-        if (skipUnchanged && !NeedsRecheck(directory, writeTicks, savedWriteTimeUtc))
+        if (TryGetWriteTicks(directory, out var currentTicks))
+        {
+            // Compare with the stored time before replacing it, or every folder would look unchanged.
+            var unchanged = skipUnchanged && !NeedsRecheck(currentTicks, directory, writeTicks, savedWriteTimeUtc);
+            RememberWriteTime(directory, currentTicks, writeTicks, checkpoint);
+            if (unchanged)
+                return;
+        }
+        else if (skipUnchanged && !NeedsRecheck(directory, writeTicks, savedWriteTimeUtc))
+        {
             return;
+        }
 
         IEnumerable<string> entriesInFolder;
         try
@@ -1176,13 +1239,8 @@ public sealed class SoftwareFileScanner
             known.Remove(child);
         }
 
-        try
-        {
-            writeTicks[key] = Directory.GetLastWriteTimeUtc(directory).Ticks;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
+        if (TryGetWriteTicks(directory, out var listedTicks))
+            RememberWriteTime(directory, listedTicks, writeTicks, checkpoint);
     }
 
     private static bool RememberListedDirectories(string folderPath, Dictionary<string, long> writeTicks, HashSet<string> known)
@@ -1210,7 +1268,7 @@ public sealed class SoftwareFileScanner
         return key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void AddExistingDirectories(string root, HashSet<string> known)
+    private void AddExistingDirectories(string root, HashSet<string> known, Action<string>? visited = null)
     {
         var pending = new Stack<string>();
         pending.Push(root);
@@ -1218,6 +1276,7 @@ public sealed class SoftwareFileScanner
         while (pending.Count > 0)
         {
             var directory = pending.Pop();
+            visited?.Invoke(directory);
             IEnumerable<string> children;
             try
             {
@@ -1357,19 +1416,51 @@ public sealed class SoftwareFileScanner
 
     private static bool NeedsRecheck(string directory, Dictionary<string, long> writeTicks, DateTime savedWriteTimeUtc)
     {
+        return !TryGetWriteTicks(directory, out var current) || NeedsRecheck(current, directory, writeTicks, savedWriteTimeUtc);
+    }
+
+    private static bool NeedsRecheck(long current, string directory, Dictionary<string, long> writeTicks, DateTime savedWriteTimeUtc)
+    {
+        if (writeTicks.TryGetValue(Normalize(directory), out var stored))
+            return current > stored;
+        if (savedWriteTimeUtc != DateTime.MinValue)
+            return current > savedWriteTimeUtc.Ticks;
+        return true;
+    }
+
+    private static bool TryGetWriteTicks(string directory, out long ticks)
+    {
         try
         {
-            var current = Directory.GetLastWriteTimeUtc(directory).Ticks;
-            if (writeTicks.TryGetValue(Normalize(directory), out var stored))
-                return current > stored;
-            if (savedWriteTimeUtc != DateTime.MinValue)
-                return current > savedWriteTimeUtc.Ticks;
+            ticks = Directory.GetLastWriteTimeUtc(directory).Ticks;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return true;
+            ticks = 0;
+            return false;
         }
+    }
+
+    private static void RememberWriteTime(string directory, long ticks, Dictionary<string, long> writeTicks, ScanCheckpoint? checkpoint)
+    {
+        writeTicks[Normalize(directory)] = ticks;
+        checkpoint?.RememberDirectoryTime(directory, ticks);
+    }
+
+    private static void ReportChecking(string directory, Status status, ProgressPace pace, Census census, int checkTotal, bool force)
+    {
+        status.Phase = "Checking";
+        status.CurrentFolder = directory;
+        status.CurrentIsRoot = string.Equals(Normalize(directory), census.RelativeRoot, StringComparison.OrdinalIgnoreCase);
+        status.Activity = "Checking the scan folder for folders that were not finished…";
+        status.FolderCount = census.TopLevelFolderCount == 0
+            ? status.FolderCount
+            : ScanStatus.FoldersFound(census.TopLevelFolderCount);
+        status.TopLevelToCheck = checkTotal;
+        status.Indeterminate = true;
+        status.Fraction = -1;
+        Publish(pace, status, census, force);
     }
 
     private static void DropFile(FolderWork folder, Census census, string file, List<string> droppedFiles)
@@ -1967,6 +2058,8 @@ public sealed class SoftwareFileScanner
         public int Packages;
         public int TopLevelListed;
         public int TopLevelFinished;
+        public int TopLevelChecked;
+        public int TopLevelToCheck;
         public int Unreadable;
         public int Skipped;
         public string CurrentFolder = "";
@@ -2006,6 +2099,8 @@ public sealed class SoftwareFileScanner
                 PackageCount = Packages,
                 TopLevelFoldersListed = TopLevelListed,
                 TopLevelFoldersFinished = TopLevelFinished,
+                TopLevelFoldersChecked = TopLevelChecked,
+                TopLevelFoldersToCheck = TopLevelToCheck,
                 CurrentFolderPath = CurrentFolder,
                 CurrentFolderIsRoot = CurrentIsRoot,
                 UnreadableCount = Unreadable,
